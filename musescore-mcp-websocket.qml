@@ -584,7 +584,9 @@ MuseScore {
                 if (c && c.element) {
                     var elElement = processElement(c.element);
                     elElement.startTick = c.tick;
-                    var sStart = selection.startStaff || 0;
+                    // The cursor's staff, not selection.startStaff: with no selection that is 0, so the next note
+                    // would go to the first staff.
+                    var sStart = c.staffIdx;
                     var singleMap = {};
                     singleMap[`staff${sStart}`] = [elElement];
                     
@@ -671,7 +673,7 @@ MuseScore {
                 }
 
                 curScore.selection.clear();
-                curScore.selection.selectRange(startTick, startTick + element.durationTicks, staffIdx, staffIdx + 1);
+                curScore.selection.selectRange(startTick, selectionEndTick(startTick + element.durationTicks), staffIdx, staffIdx + 1);
 
                 selectionState = {
                     startStaff: staffIdx,
@@ -712,7 +714,7 @@ MuseScore {
                 var staffIdx = cursor.staffIdx;
                 
                 curScore.selection.clear();
-                curScore.selection.selectRange(startTick, endTick, staffIdx, staffIdx + 1);
+                curScore.selection.selectRange(startTick, selectionEndTick(endTick), staffIdx, staffIdx + 1);
 
                 selectionState = {
                     startStaff: staffIdx,
@@ -749,7 +751,7 @@ MuseScore {
             curScore.selection.clear();
             curScore.selection.selectRange(
                 selectionState.startTick, 
-                selectionState.startTick + element.durationTicks, 
+                selectionEndTick(selectionState.startTick + element.durationTicks),
                 newStaff, 
                 newStaff + 1
             );
@@ -785,7 +787,7 @@ MuseScore {
             curScore.selection.clear();
             curScore.selection.selectRange(
                 selectionState.startTick, 
-                selectionState.startTick + element.durationTicks, 
+                selectionEndTick(selectionState.startTick + element.durationTicks),
                 newStaff, 
                 newStaff + 1
             );
@@ -1034,7 +1036,7 @@ MuseScore {
         var element = processElement(createCursor({ startTick: tick, startStaff: staffIdx }).element);
         var ticks = element ? element.durationTicks : 0;
         curScore.selection.clear();
-        if (ticks > 0) curScore.selection.selectRange(tick, tick + ticks, staffIdx, staffIdx + 1);
+        if (ticks > 0) curScore.selection.selectRange(tick, selectionEndTick(tick + ticks), staffIdx, staffIdx + 1);
         if (element) element.startTick = tick;
         var staffMap = {};
         staffMap["staff" + staffIdx] = element ? [element] : [];
@@ -1193,7 +1195,7 @@ MuseScore {
             var staffIdx = cursor.staffIdx;
 
             curScore.selection.clear();
-            curScore.selection.selectRange(startTick, startTick + element.durationTicks, staffIdx, staffIdx + 1);
+            curScore.selection.selectRange(startTick, selectionEndTick(startTick + element.durationTicks), staffIdx, staffIdx + 1);
 
             selectionState = {
                 startStaff: staffIdx,
@@ -1314,7 +1316,7 @@ MuseScore {
             };
             
             curScore.selection.clear();
-            curScore.selection.selectRange(finalTick, finalTick + (finalElement.durationTicks || 0), staffIdx, staffIdx + 1);
+            curScore.selection.selectRange(finalTick, selectionEndTick(finalTick + (finalElement.durationTicks || 0)), staffIdx, staffIdx + 1);
             
             var message = `Added ${addedCount} lyrics`;
             if (heldCount > 0) message += `, held ${heldCount} notes`;

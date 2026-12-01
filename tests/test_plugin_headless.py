@@ -2475,3 +2475,82 @@ def test_bar_numbers_tell_a_pickup_from_the_bars_after_it():
     # Each measure's start and beat length, for naming a tick's bar and beat
     assert reply["startTicks"][:3] == [0, 1440, 2880]
     assert reply["beatTicks"][:3] == [480, 480, 480]
+
+
+def two_staff_score(tmp_path, bars=2):
+    """A two-staff 4/4 score file of empty bars."""
+    measures = "".join(
+        f"<Measure><voice>{'<TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>' if i == 0 else ''}"
+        f"{REST_BAR}<BarLine/></voice></Measure>"
+        for i in range(bars)
+    )
+    parts = "".join(
+        f'<Part id="{s}"><Staff id="{s}"/><trackName>Piano {s}</trackName></Part>'
+        for s in (1, 2)
+    )
+    staves = "".join(f'<Staff id="{s}">{measures}</Staff>' for s in (1, 2))
+    path = tmp_path / "two-staves.mscx"
+    path.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?><museScore version="4.70"><Score>'
+        f"{parts}{staves}</Score></museScore>"
+    )
+    return path
+
+
+def chords_by_staff(get_score_result):
+    """{staff: [[pitches of each chord] per bar]} from a getScore result."""
+    measures = get_score_result["analysis"]["measures"]
+    return {
+        staff: [
+            [
+                n["pitchMidi"]
+                for e in sorted(
+                    m["elements"][staff], key=lambda e: e["startTick"]
+                )
+                if e["name"] == "Chord"
+                for n in e["notes"]
+            ]
+            for m in measures
+        ]
+        for staff in ("staff0", "staff1")
+    }
+
+
+def test_notes_on_the_second_staff_stay_there_in_the_last_bar(tmp_path):
+    """Notes written on the second staff up to the last bar stay on that staff.
+
+    The last bar's rest ends at the score's end tick, a range MuseScore does not
+    select; the next note then went to the first staff.
+    """
+    results = run(
+        [
+            {"action": "goToMeasure", "params": {"measure": 1}},
+            {"action": "nextStaff", "params": {}},
+            *[add_note(72) for _ in range(4)],  # advances onto the last bar
+            add_note(74, {"numerator": 1, "denominator": 1}, advance=False),
+            get_measures(1, 2),
+        ],
+        two_staff_score(tmp_path),
+    )
+    assert results[5]["result"]["currentSelection"]["startStaff"] == 1
+    assert chords_by_staff(results[-1]["result"]) == {
+        "staff0": [[], []],
+        "staff1": [[72, 72, 72, 72], [74]],
+    }
+
+
+def test_next_staff_onto_the_last_bar_writes_on_that_staff(tmp_path):
+    results = run(
+        [
+            {"action": "goToMeasure", "params": {"measure": 2}},
+            {"action": "nextStaff", "params": {}},
+            add_note(74, {"numerator": 1, "denominator": 1}, advance=False),
+            get_measures(1, 2),
+        ],
+        two_staff_score(tmp_path),
+    )
+    assert results[2]["result"]["currentSelection"]["startStaff"] == 1
+    assert chords_by_staff(results[-1]["result"]) == {
+        "staff0": [[], []],
+        "staff1": [[], [74]],
+    }
