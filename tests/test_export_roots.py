@@ -39,3 +39,10 @@ def test_export_symlink_refused(tmp_path, monkeypatch):
     (tmp_path / "ok" / "l.pdf").symlink_to(tmp_path / "x.pdf")
     with pytest.raises(ToolError, match="symbolic"):
         export(tmp_path, monkeypatch, tmp_path / "ok" / "l.pdf")
+
+
+def test_existing_png_pages_refused(tmp_path, monkeypatch):
+    (tmp_path / "ok").mkdir()
+    (tmp_path / "ok" / "a-1.png").write_text("x")
+    with pytest.raises(ToolError, match="already exist"):
+        export(tmp_path, monkeypatch, tmp_path / "ok" / "a.png")

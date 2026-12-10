@@ -179,6 +179,11 @@ def setup_arranging_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
             raise ToolError(
                 f"Exports may only go inside {', '.join(map(str, roots))} (set MUSESCORE_EXPORT_DIRS to change this)"
             )
+        pages = list(target.parent.glob(f"{target.stem}-*{target.suffix}")) if ext in {"png", "svg"} else []
+        if any(p.is_symlink() for p in pages):
+            raise ToolError("A page file there is a symbolic link; refusing to write through it")
+        if pages and not overwrite:
+            raise ToolError(f"Page files {target.stem}-*{target.suffix} already exist; pass overwrite=true to replace them")
         if target.exists() and not overwrite:
             raise ToolError(f"{target} already exists; pass overwrite=true to replace it")
         if not target.parent.is_dir():
