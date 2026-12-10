@@ -16,6 +16,16 @@ PLUGIN = (ROOT / "musescore-mcp-websocket.qml").read_text(encoding="utf-8")
 
 MOCK_GAPS = {
     "addTuplet",
+    "addSlur",
+    "addHairpin",
+    "addFermata",
+    "addDynamic",
+    "removeMarks",
+    "transposeRange",
+    "copyPassage",
+    "checkMeasures",
+    "addChordMark",
+    "addLine",
     "deleteSelection",
     "insertMeasure",
     "nextElement",

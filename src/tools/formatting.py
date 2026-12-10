@@ -761,8 +761,10 @@ def setup_formatting_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
 
     @mcp.tool(
         description=(
-            "Add an articulation to the chords that contain the chosen drums in a range of bars (and beats): "
-            "'half_open' (half-open hi-hat), 'open', 'closed' (hi-hat), 'accent', 'marcato', 'staccato', 'tenuto'. "
+            "Add an articulation to the chords in a range of bars (and beats), on any staff and voice: "
+            "'staccato', 'tenuto', 'accent', 'marcato', 'staccatissimo', 'portato' (tenuto + staccato), "
+            "'accent_staccato', 'marcato_staccato', or for drums 'half_open', 'open', 'closed' (hi-hat). "
+            "Only chords with the chosen drums or pitches if given; only the chosen voices if given. "
             "E.g. drums=['hi-hat'], symbol='half_open' marks the hi-hats of bars 72-85 as half-open. Chords that "
             "already have it are left alone. Remove with remove_articulations."
         ),
@@ -782,6 +784,10 @@ def setup_formatting_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
                 "marcato",
                 "staccato",
                 "tenuto",
+                "staccatissimo",
+                "portato",
+                "accent_staccato",
+                "marcato_staccato",
             ],
             "Articulation to add",
         ] = "half_open",
@@ -799,10 +805,16 @@ def setup_formatting_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
         ] = None,
         start_beat: Annotated[Optional[float], START_BEAT_HELP] = None,
         end_beat: Annotated[Optional[float], END_BEAT_HELP] = None,
+        voices: Annotated[
+            Optional[List[int]],
+            "Voices, 0-based (0 = voice 1). Defaults to all voices.",
+        ] = None,
     ):
         bars, plugin_range = await bar_range(
             client, start_measure, end_measure, first_staff, last_staff
         )
+        if voices:
+            plugin_range["voices"] = voices
         params = beat_params(
             plugin_range,
             start_beat,
@@ -839,6 +851,10 @@ def setup_formatting_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
                     "marcato",
                     "staccato",
                     "tenuto",
+                    "staccatissimo",
+                    "portato",
+                    "accent_staccato",
+                    "marcato_staccato",
                 ]
             ],
             "Articulations to remove",

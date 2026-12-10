@@ -79,6 +79,27 @@ Everything these tools add can be taken off again, so a chart can be refined ste
 
 `start_beat`/`end_beat` limit coloring and highlighting to part of a bar: `start_beat=3, end_beat=4` covers beats 3 and 4, and `3.5` means the "and" of beat 3. A beat follows the time signature's denominator (a quarter in 4/4, an eighth in 6/8). Highlight boxes are sized to the layout at the moment they are drawn; after big layout changes, clear them and highlight again.
 
+## Expression Markings
+- `add_slur(start_measure, end_measure, start_beat, end_beat, staff, voice)` - Slur from the note at `start_measure`/`start_beat` to the note at `end_measure`/`end_beat` (default: last note of the bar), in one staff and voice
+- `add_hairpin(start_measure, end_measure, type, start_beat, end_beat, staff)` - Crescendo or diminuendo hairpin, to the end of the last note
+- `add_fermata(measure, beat, kind, first_staff, last_staff, voice)` - Fermata (`normal`, `short`, `long`, `very_long`) on the note or rest there, on all staves by default; replaces one already there
+- `add_dynamic(measure, dynamic, beat, first_staff, last_staff, voice)` - Dynamic (`ppp` … `fff`, `fp`, `sf`, `sfz`), with its playback volume; replaces one already there
+- `remove_marks(start_measure, end_measure, kinds, first_staff, last_staff, start_beat, end_beat, voice)` - Remove slurs, hairpins, fermatas and/or dynamics starting in the range
+- Articulations on any staff and voice (staccato, tenuto, accent, marcato, staccatissimo, portato…): `add_articulation(..., symbol, voices)` and `remove_articulations`
+
+## Copying, Transposing, Checking, Spacing, Export
+- `transpose(semitones, start_measure, end_measure, first_staff, last_staff, start_beat, end_beat)` - Transpose notes by semitones
+- `copy_passage(start_measure, to_staff, end_measure, from_staff, from_voice, to_voice, to_measure, to_beat, semitones)` - Copy one staff/voice's notes and rests to another staff or voice (overwrites the target)
+- `check_measures(start_measure, end_measure, first_staff, last_staff)` - List incomplete or too-long bars per staff and voice, and irregular bars
+- `set_spacing(staff_distance, grand_staff_distance, min_system_distance, max_system_distance, vertical_justification, max_staff_spread, max_system_spread)` - Vertical spacing of staves and systems
+- `export_score(path, overwrite)` - Export the open score to PDF, MP3, WAV, OGG, FLAC, MIDI, MusicXML, PNG or SVG
+- Repeat signs and jumps (Segno, Coda, To Coda, Fine, D.C., D.S.): `add_marker`; system/page breaks: `add_break`
+
+## Ornaments and Lines
+- `add_chord_mark(measure, mark, beat, staff, voice, grace_pitch)` - Trill, mordent, turn, acciaccatura/appoggiatura, arpeggio, tremolo, breath, caesura, "a tempo"
+- `add_line(start_measure, line, end_measure, start_beat, end_beat, staff)` - Trill line, 8va/8vb/15ma/15mb, pedal, rit./accel.
+- Not possible from a plugin in MuseScore 4.7: glissandos and staff brackets/braces (add them by hand)
+
 ## Chord Symbols
 - `set_chord_symbol(measure, chord, beat, staff)` - Set the chord symbol on a beat (default beat 1, staff 0): adds one, or changes the one there and returns its old name under `replaced`. MuseScore reads the name as when typed (`Bb7`, `F#m7b5`, `C/E`). On a beat that no note or rest starts on (inside a half note, say), a chord symbol already there can be changed, but a plugin can't add a new one: that is refused, with the beats that have one, and the user can add it in MuseScore by hand
 - `move_chord_symbol(measure, to_measure, beat, to_beat, staff)` - Move a chord symbol, keeping its name (MuseScore can only delete and add it again, so a moved chord symbol loses any position or font set on it by hand). Chord symbols imported from MusicXML have no readable name until the score is saved, closed and opened again (saving alone is not enough; `get_score` says so); those are refused, so ask the user for the name and use `set_chord_symbol` instead. A target beat that already has a chord symbol, or that no note or rest starts on, is refused too
