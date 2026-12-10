@@ -1,3 +1,4 @@
+import os
 """Copying, transposing, checking bars, vertical spacing and exporting."""
 
 from pathlib import Path
@@ -22,6 +23,13 @@ SPACING_KEYS = {
     "max_staff_spread": "maxStaffSpread",
     "max_system_spread": "maxSystemSpread",
 }
+
+
+def export_roots() -> list[Path]:
+    """Folders exports may go into: MUSESCORE_EXPORT_DIRS (separated by os.pathsep), else the music folders."""
+    env = os.environ.get("MUSESCORE_EXPORT_DIRS")
+    names = env.split(os.pathsep) if env else ["~/Music", "~/Musique", "~/Documents/MuseScore4"]
+    return [Path(n).expanduser().resolve() for n in names if n]
 
 
 def setup_arranging_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
@@ -149,7 +157,7 @@ def setup_arranging_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
         description=(
             "Export the score open in MuseScore to a file: PDF, MP3, WAV, OGG, FLAC, MIDI (.mid), MusicXML (.mxl, "
             ".musicxml), PNG or SVG, chosen by the path's extension. Give an absolute path; an existing file is "
-            "refused unless overwrite=true. The open score itself is not saved or changed."
+            "refused unless overwrite=true. Only folders under the music folders (or MUSESCORE_EXPORT_DIRS) are allowed. The open score itself is not saved or changed."
         ),
         tags={"file"},
     )
@@ -163,6 +171,14 @@ def setup_arranging_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
         ext = target.suffix.lower().lstrip(".")
         if ext not in EXPORT_FORMATS:
             raise ToolError(f"Unknown export format .{ext}; use one of {sorted(EXPORT_FORMATS)}")
+        if target.is_symlink():
+            raise ToolError(f"{target} is a symbolic link; refusing to write through it")
+        target = target.resolve()
+        roots = export_roots()
+        if not any(target.is_relative_to(r) for r in roots):
+            raise ToolError(
+                f"Exports may only go inside {', '.join(map(str, roots))} (set MUSESCORE_EXPORT_DIRS to change this)"
+            )
         if target.exists() and not overwrite:
             raise ToolError(f"{target} already exists; pass overwrite=true to replace it")
         if not target.parent.is_dir():
