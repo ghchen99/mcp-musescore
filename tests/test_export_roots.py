@@ -1,7 +1,11 @@
 import asyncio
+from typing import cast
+
 import pytest
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+
+from src.client import MuseScoreClient
 from src.tools.arranging import setup_arranging_tools
 
 
@@ -13,7 +17,7 @@ class FakeClient:
 def export(tmp_path, monkeypatch, path):
     monkeypatch.setenv("MUSESCORE_EXPORT_DIRS", str(tmp_path / "ok"))
     mcp = FastMCP("t")
-    setup_arranging_tools(mcp, FakeClient())
+    setup_arranging_tools(mcp, cast(MuseScoreClient, FakeClient()))
     return asyncio.run(mcp.call_tool("export_score", {"path": str(path)}))
 
 

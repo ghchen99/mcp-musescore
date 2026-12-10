@@ -13,9 +13,7 @@ POSITION_BEAT_HELP = (
     "signature's denominator: a quarter in 4/4, an eighth in 6/8. The note starting there, or else the "
     "one still sounding then."
 )
-END_NOTE_HELP = (
-    "Beat of the last note in end_measure (same rules as start_beat). Defaults to the last note of the bar."
-)
+END_NOTE_HELP = "Beat of the last note in end_measure (same rules as start_beat). Defaults to the last note of the bar."
 VOICE_HELP = "Voice, 0-based (0 = voice 1, 1 = voice 2, ...)"
 STAFF_HELP = "Staff, 0-based (in a choir score: 0 = top staff, e.g. soprano)"
 
@@ -112,12 +110,19 @@ def setup_expression_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
         ] = "normal",
         first_staff: Annotated[int, "First staff (0-based)"] = 0,
         last_staff: Annotated[
-            Optional[int], "Last staff (0-based, inclusive). Defaults to the last staff."
+            Optional[int],
+            "Last staff (0-based, inclusive). Defaults to the last staff.",
         ] = None,
         voice: Annotated[int, VOICE_HELP] = 0,
     ):
         bars, first, _ = await positions(measure, None)
-        params = {"measure": first, "beat": beat, "kind": kind, "voice": voice, "startStaff": first_staff}
+        params = {
+            "measure": first,
+            "beat": beat,
+            "kind": kind,
+            "voice": voice,
+            "startStaff": first_staff,
+        }
         if last_staff is not None:
             params["endStaff"] = last_staff + 1
         return await send(client, bars, "addFermata", params)
@@ -133,13 +138,26 @@ def setup_expression_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
     async def add_dynamic(
         measure: Annotated[Bar, f"Bar, {BAR_HELP}"],
         dynamic: Annotated[
-            Literal["ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "fp", "sf", "sfz"],
+            Literal[
+                "ppp",
+                "pp",
+                "p",
+                "mp",
+                "mf",
+                "f",
+                "ff",
+                "fff",
+                "fp",
+                "sf",
+                "sfz",
+            ],
             "The dynamic",
         ],
         beat: Annotated[float, POSITION_BEAT_HELP] = 1,
         first_staff: Annotated[int, "First staff (0-based)"] = 0,
         last_staff: Annotated[
-            Optional[int], "Last staff (0-based, inclusive). Defaults to first_staff."
+            Optional[int],
+            "Last staff (0-based, inclusive). Defaults to first_staff.",
         ] = None,
         voice: Annotated[int, VOICE_HELP] = 0,
     ):
@@ -150,7 +168,8 @@ def setup_expression_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
             "dynamic": dynamic,
             "voice": voice,
             "startStaff": first_staff,
-            "endStaff": (last_staff if last_staff is not None else first_staff) + 1,
+            "endStaff": (last_staff if last_staff is not None else first_staff)
+            + 1,
         }
         return await send(client, bars, "addDynamic", params)
 
@@ -175,14 +194,17 @@ def setup_expression_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
         ],
         first_staff: Annotated[int, "First staff (0-based)"] = 0,
         last_staff: Annotated[
-            Optional[int], "Last staff (0-based, inclusive). Defaults to the last staff."
+            Optional[int],
+            "Last staff (0-based, inclusive). Defaults to the last staff.",
         ] = None,
         start_beat: Annotated[
-            Optional[float], "Beat in start_measure where the range starts. Defaults to its start."
+            Optional[float],
+            "Beat in start_measure where the range starts. Defaults to its start.",
         ] = None,
         end_beat: Annotated[Optional[float], END_BEAT_HELP] = None,
         voice: Annotated[
-            Optional[int], "Only slurs of this voice (0-based). Defaults to all voices."
+            Optional[int],
+            "Only slurs of this voice (0-based). Defaults to all voices.",
         ] = None,
     ):
         bars, params = await bar_range(
@@ -196,11 +218,33 @@ def setup_expression_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
 
 
 MARKS = Literal[
-    "trill", "mordent", "inverted_mordent", "turn", "inverted_turn",
-    "acciaccatura", "appoggiatura", "arpeggio", "arpeggio_up", "arpeggio_down",
-    "tremolo_8", "tremolo_16", "tremolo_32", "breath", "caesura", "a_tempo",
+    "trill",
+    "mordent",
+    "inverted_mordent",
+    "turn",
+    "inverted_turn",
+    "acciaccatura",
+    "appoggiatura",
+    "arpeggio",
+    "arpeggio_up",
+    "arpeggio_down",
+    "tremolo_8",
+    "tremolo_16",
+    "tremolo_32",
+    "breath",
+    "caesura",
+    "a_tempo",
 ]
-LINES = Literal["trill_line", "ottava_8va", "ottava_8vb", "ottava_15ma", "ottava_15mb", "pedal", "rit", "accel"]
+LINES = Literal[
+    "trill_line",
+    "ottava_8va",
+    "ottava_8vb",
+    "ottava_15ma",
+    "ottava_15mb",
+    "pedal",
+    "rit",
+    "accel",
+]
 
 
 def setup_ornament_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
@@ -227,10 +271,18 @@ def setup_ornament_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
         beat: Annotated[float, POSITION_BEAT_HELP] = 1,
         staff: Annotated[int, STAFF_HELP] = 0,
         voice: Annotated[int, VOICE_HELP] = 0,
-        grace_pitch: Annotated[Optional[int], "MIDI pitch of a grace note (e.g. 74 = D5)"] = None,
+        grace_pitch: Annotated[
+            Optional[int], "MIDI pitch of a grace note (e.g. 74 = D5)"
+        ] = None,
     ):
         bars = await bar_numbers(client)
-        params = {"measure": bars.position(measure), "beat": beat, "mark": mark, "staff": staff, "voice": voice}
+        params = {
+            "measure": bars.position(measure),
+            "beat": beat,
+            "mark": mark,
+            "staff": staff,
+            "voice": voice,
+        }
         if grace_pitch is not None:
             params["gracePitch"] = grace_pitch
         return await send(client, bars, "addChordMark", params)
@@ -247,14 +299,25 @@ def setup_ornament_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
     async def add_line(
         start_measure: Annotated[Bar, f"First bar, {BAR_HELP}"],
         line: Annotated[LINES, "The line"],
-        end_measure: Annotated[Optional[Bar], "Last bar. Defaults to start_measure."] = None,
+        end_measure: Annotated[
+            Optional[Bar], "Last bar. Defaults to start_measure."
+        ] = None,
         start_beat: Annotated[float, POSITION_BEAT_HELP] = 1,
         end_beat: Annotated[Optional[float], END_NOTE_HELP] = None,
         staff: Annotated[int, STAFF_HELP] = 0,
     ):
         bars = await bar_numbers(client)
-        first, last = bars.bounds(start_measure, end_measure if end_measure is not None else start_measure)
-        params = {"startMeasure": first, "endMeasure": last, "startBeat": start_beat, "line": line, "staff": staff}
+        first, last = bars.bounds(
+            start_measure,
+            end_measure if end_measure is not None else start_measure,
+        )
+        params = {
+            "startMeasure": first,
+            "endMeasure": last,
+            "startBeat": start_beat,
+            "line": line,
+            "staff": staff,
+        }
         if end_beat is not None:
             params["endBeat"] = end_beat
         return await send(client, bars, "addLine", params)
