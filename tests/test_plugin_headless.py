@@ -2554,3 +2554,112 @@ def test_next_staff_onto_the_last_bar_writes_on_that_staff(tmp_path):
         "staff0": [[], []],
         "staff1": [[], [74]],
     }
+
+
+def test_slurs_hairpins_fermatas_and_dynamics(tmp_path):
+    out = tmp_path / "out.mscz"
+    results = run(
+        [
+            {
+                "action": "addSlur",
+                "params": {"startMeasure": 1, "endMeasure": 2, "endBeat": 1},
+            },
+            {
+                "action": "addHairpin",
+                "params": {"startMeasure": 3, "endMeasure": 4},
+            },
+            {
+                "action": "addHairpin",
+                "params": {
+                    "startMeasure": 5,
+                    "endMeasure": 5,
+                    "type": "diminuendo",
+                },
+            },
+            {"action": "addFermata", "params": {"measure": 8, "kind": "long"}},
+            {
+                "action": "addDynamic",
+                "params": {
+                    "measure": 1,
+                    "dynamic": "mf",
+                    "startStaff": 0,
+                    "endStaff": 1,
+                },
+            },
+            {
+                "action": "addArticulation",
+                "params": {
+                    "startMeasure": 2,
+                    "endMeasure": 2,
+                    "symbol": "portato",
+                    "voices": [0],
+                    "startStaff": 0,
+                    "endStaff": 1,
+                },
+            },
+            {
+                "action": "removeMarks",
+                "params": {"startMeasure": 5, "endMeasure": 5},
+            },
+            {
+                "action": "addSlur",
+                "params": {"startMeasure": 2, "endMeasure": 1},
+            },
+        ],
+        JAZZ,
+        out=out,
+    )
+    for entry in results[:7]:
+        assert entry["result"].get("success"), entry
+    assert results[6]["result"]["removed"]["hairpins"] == 1
+    assert "error" in results[7]["result"]
+    with zipfile.ZipFile(out) as z:
+        name = next(
+            n for n in z.namelist() if n.endswith(".mscx") and "/" not in n
+        )
+        xml = z.read(name).decode("utf-8")
+    assert xml.count('<Spanner type="Slur">') == 2  # start and end tags
+    assert xml.count('<Spanner type="HairPin">') == 2
+    assert xml.count("<subtype>fermataLongAbove</subtype>") == 2
+    assert "<subtype>mf</subtype>" in xml
+    assert "articTenutoStaccato" in xml
+
+
+def test_copy_transpose_check_and_export(tmp_path):
+    pdf = tmp_path / "out.pdf"
+    mid = tmp_path / "out.mid"
+    results = results_by_action(
+        run(
+            [
+                {
+                    "action": "copyPassage",
+                    "params": {
+                        "startMeasure": 1,
+                        "endMeasure": 1,
+                        "fromStaff": 0,
+                        "toStaff": 1,
+                        "semitones": -12,
+                    },
+                },
+                {
+                    "action": "transposeRange",
+                    "params": {
+                        "startMeasure": 2,
+                        "endMeasure": 2,
+                        "startStaff": 0,
+                        "endStaff": 1,
+                        "semitones": 1,
+                    },
+                },
+                {"action": "checkMeasures", "params": {}},
+                {"action": "exportScore", "params": {"path": str(pdf)}},
+                {"action": "exportScore", "params": {"path": str(mid)}},
+            ],
+            JAZZ,
+            out=tmp_path / "out.mscz",
+        )
+    )
+    assert results["copyPassage"]["copied"] > 0
+    assert results["transposeRange"]["notes"] > 0
+    assert results["checkMeasures"]["problems"] == []
+    assert pdf.stat().st_size > 1000 and mid.stat().st_size > 50

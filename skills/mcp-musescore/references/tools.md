@@ -93,6 +93,22 @@ Coloring notes (`color_range`) changes the notation itself, and includes each ch
 
 To compress a score: call `find_repeated_measures`, then run each passage's `apply` steps, starting from the last passage. Re-run the analysis after deleting measures, because measure numbers change.
 
+## Expression Markings
+- `add_slur(start_measure, end_measure, start_beat, end_beat, staff, voice)` - Slur from the note at `start_measure`/`start_beat` to the note at `end_measure`/`end_beat` (default: last note of the bar), in one staff and voice
+- `add_hairpin(start_measure, end_measure, type, start_beat, end_beat, staff)` - Crescendo or diminuendo hairpin, to the end of the last note
+- `add_fermata(measure, beat, kind, first_staff, last_staff, voice)` - Fermata (`normal`, `short`, `long`, `very_long`) on the note or rest there, on all staves by default; replaces one already there
+- `add_dynamic(measure, dynamic, beat, first_staff, last_staff, voice)` - Dynamic (`ppp` … `fff`, `fp`, `sf`, `sfz`), with its playback volume; replaces one already there
+- `remove_marks(start_measure, end_measure, kinds, first_staff, last_staff, start_beat, end_beat, voice)` - Remove slurs, hairpins, fermatas and/or dynamics starting in the range
+- Articulations on any staff and voice (staccato, tenuto, accent, marcato, staccatissimo, portato…): `add_articulation(..., symbol, voices)` and `remove_articulations`
+
+## Copying, Transposing, Checking, Spacing, Export
+- `transpose(semitones, start_measure, end_measure, first_staff, last_staff, start_beat, end_beat)` - Transpose notes by semitones
+- `copy_passage(start_measure, to_staff, end_measure, from_staff, from_voice, to_voice, to_measure, to_beat, semitones)` - Copy one staff/voice's notes and rests to another staff or voice (overwrites the target)
+- `check_measures(start_measure, end_measure, first_staff, last_staff)` - List incomplete or too-long bars per staff and voice, and irregular bars
+- `set_spacing(staff_distance, grand_staff_distance, min_system_distance, max_system_distance, vertical_justification, max_staff_spread, max_system_spread)` - Vertical spacing of staves and systems
+- `export_score(path, overwrite)` - Export the open score to PDF, MP3, WAV, OGG, FLAC, MIDI, MusicXML, PNG or SVG
+- Repeat signs and jumps (Segno, Coda, To Coda, Fine, D.C., D.S.): `add_marker`; system/page breaks: `add_break`
+
 ## Drum charts and measure-repeat signs
 
 | MCP tool | Parameters | What it does |

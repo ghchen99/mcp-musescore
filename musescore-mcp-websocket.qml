@@ -108,6 +108,14 @@ MuseScore {
             case "addText":                 return addText(command.params);
             case "addArticulation":         return addArticulation(command.params);
             case "removeArticulations":     return removeArticulations(command.params);
+            case "addSlur":                 return addSlur(command.params);
+            case "addHairpin":              return addHairpin(command.params);
+            case "addFermata":              return addFermata(command.params);
+            case "addDynamic":              return addDynamic(command.params);
+            case "removeMarks":             return removeMarks(command.params);
+            case "transposeRange":          return transposeRange(command.params);
+            case "copyPassage":             return copyPassage(command.params);
+            case "checkMeasures":           return checkMeasures(command.params);
             case "ghostNotes":              return ghostNotes(command.params);
             case "beamOverRests":           return beamOverRests(command.params);
             case "removeAnnotations":       return removeAnnotations(command.params);
@@ -2225,6 +2233,395 @@ MuseScore {
         return { success: true, removed: removed, message: "Removed " + targets.length + " element(s)" };
     }
 
+    // ========================================
+    // EXPRESSION MARKINGS (slurs, fermatas, dynamics, hairpins)
+    // ========================================
+
+    // The chord or rest of a staff and voice at a measure (1-based, by position) and beat (1-based): the one
+    // starting on that beat, or else the one still sounding then.
+    function chordRestAt(measure, beat, staff, voice) {
+        var m = getMeasure(measure);
+        if (!m) return { error: "No measure " + measure + " (score has " + curScore.nmeasures + " measures)" };
+        if (staff < 0 || staff >= curScore.nstaves) return { error: "No staff " + staff };
+        if (voice < 0 || voice > 3) return { error: "Voice must be 0-3" };
+        // beat "last": the last chord or rest of the measure
+        var tick = beat === "last" ? measureEndTick(m) - 1 : measureStartTick(m) + Math.round(((beat || 1) - 1) * beatTicks(m));
+        if (tick >= measureEndTick(m)) return { error: "Beat " + beat + " is outside measure " + measure };
+        var found = null;
+        for (var seg = m.firstSegment; seg && seg.tick <= tick; seg = seg.nextInMeasure) {
+            var el = seg.elementAt(staff * 4 + voice);
+            if (el && (el.name === "Chord" || el.name === "Rest")) found = { element: el, segment: seg, tick: seg.tick };
+        }
+        if (!found) return { error: "No note or rest in staff " + staff + ", voice " + (voice + 1) + " at measure " + measure + ", beat " + (beat || 1) };
+        return found;
+    }
+
+    function spannersOf(kind, startTick, endTick, staves, voice) {
+        var out = [];
+        var spanners = curScore.spanners || [];
+        for (var i = 0; i < spanners.length; i++) {
+            var sp = spanners[i];
+            if (sp.name !== kind) continue;
+            var tick = sp.spannerTick ? sp.spannerTick.ticks : -1;
+            if (tick < startTick || tick >= endTick) continue;
+            var track = sp.track;
+            if (staves && staves.indexOf(Math.floor(track / 4)) === -1) continue;
+            if (voice !== undefined && voice !== null && track % 4 !== voice) continue;
+            out.push(sp);
+        }
+        return out;
+    }
+
+    // A slur from the chord at (startMeasure, startBeat) to the chord at (endMeasure, endBeat), in one staff and voice.
+    function addSlur(params) {
+        if (!curScore) return { error: "No score open" };
+        var validation = validateParams(params, ["startMeasure", "endMeasure"]);
+        if (!validation.valid) return validation;
+        var staff = params.staff || 0;
+        var voice = params.voice || 0;
+        var a = chordRestAt(params.startMeasure, params.startBeat, staff, voice);
+        if (a.error) return a;
+        var b = chordRestAt(params.endMeasure, params.endBeat || "last", staff, voice);
+        if (b.error) return b;
+        if (a.element.name !== "Chord" || b.element.name !== "Chord") return { error: "A slur must start and end on notes, not rests" };
+        if (b.tick <= a.tick) return { error: "The slur's end must come after its start" };
+        var track = staff * 4 + voice;
+        if (spannersOf("Slur", a.tick, a.tick + 1, [staff], voice).length) {
+            var existing = spannersOf("Slur", a.tick, a.tick + 1, [staff], voice)[0];
+            if (existing.spannerTick.ticks + existing.spannerTicks.ticks === b.tick) return { success: true, message: "This slur is already there" };
+        }
+
+        return executeWithUndo(function() {
+            curScore.selection.clear();
+            curScore.selection.select(a.element.notes[0], false);
+            curScore.selection.select(b.element.notes[0], true);
+            cmd("add-slur");
+            var made = spannersOf("Slur", a.tick, a.tick + 1, [staff], voice);
+            var ok = false;
+            for (var i = 0; i < made.length; i++) {
+                if (made[i].spannerTick.ticks + made[i].spannerTicks.ticks === b.tick) ok = true;
+            }
+            if (!ok) throw new Error("MuseScore did not add the slur");
+            curScore.selection.clear();
+            return { success: true, message: "Slur added in staff " + staff + ", voice " + (voice + 1) };
+        });
+    }
+
+    // A crescendo or diminuendo hairpin from the chord at the start to the end of the chord at the end.
+    function addHairpin(params) {
+        if (!curScore) return { error: "No score open" };
+        var validation = validateParams(params, ["startMeasure", "endMeasure"]);
+        if (!validation.valid) return validation;
+        var staff = params.staff || 0;
+        var a = chordRestAt(params.startMeasure, params.startBeat, staff, 0);
+        if (a.error) return a;
+        var b = chordRestAt(params.endMeasure, params.endBeat || "last", staff, 0);
+        if (b.error) return b;
+        var endTick = b.tick + b.element.actualDuration.ticks;
+        if (endTick <= a.tick) return { error: "The hairpin's end must come after its start" };
+        var before = spannersOf("HairPin", 0, 1e9, [staff]).length;
+
+        return executeWithUndo(function() {
+            var hp = newElement(Element.HAIRPIN);
+            hp.spannerTick = fraction(a.tick, 1920);
+            hp.spannerTicks = fraction(endTick - a.tick, 1920);
+            hp.hairpinType = params.type === "diminuendo" ? 1 : 0;
+            var cursor = curScore.newCursor();
+            cursor.staffIdx = staff;
+            cursor.voice = 0;
+            cursor.rewindToTick(a.tick);
+            cursor.add(hp);
+            if (spannersOf("HairPin", 0, 1e9, [staff]).length <= before) throw new Error("MuseScore did not add the hairpin");
+            curScore.selection.clear();
+            return { success: true, message: (params.type === "diminuendo" ? "Diminuendo" : "Crescendo") + " added in staff " + staff };
+        });
+    }
+
+    function fermataSymbols() {
+        return { normal: SymId.fermataAbove, short: SymId.fermataShortAbove, long: SymId.fermataLongAbove,
+                 very_long: SymId.fermataVeryLongAbove };
+    }
+
+    function dynamicSymbols() {
+        return { ppp: ["Piano", "Piano", "Piano"], pp: ["Piano", "Piano"], p: ["Piano"], mp: ["Mezzo", "Piano"],
+                 mf: ["Mezzo", "Forte"], f: ["Forte"], ff: ["Forte", "Forte"], fff: ["Forte", "Forte", "Forte"],
+                 sf: ["Sforzando", "Forte"], sfz: ["Sforzando", "Forte", "Z"], fp: ["Forte", "Piano"] };
+    }
+
+    function staffList(params) {
+        var first = params.startStaff || 0;
+        var end = params.endStaff !== undefined && params.endStaff !== null ? params.endStaff : curScore.nstaves;
+        var list = [];
+        for (var s = first; s < end && s < curScore.nstaves; s++) list.push(s);
+        return list;
+    }
+
+    function annotationsAt(seg, kind, staff) {
+        var out = [];
+        var anns = seg.annotations || [];
+        for (var i = 0; i < anns.length; i++) {
+            if (anns[i].name === kind && Math.floor(anns[i].track / 4) === staff) out.push(anns[i]);
+        }
+        return out;
+    }
+
+    // A fermata (kind "normal", "short", "long", "very_long") on the chord or rest at a measure and beat, in each staff.
+    // A dynamic (p, mf, ...) works the same way through addDynamic.
+    function addFermata(params) { return addSegmentMark(params, "Fermata"); }
+    function addDynamic(params) { return addSegmentMark(params, "Dynamic"); }
+
+    function addSegmentMark(params, kind) {
+        if (!curScore) return { error: "No score open" };
+        var validation = validateParams(params, kind === "Dynamic" ? ["measure", "dynamic"] : ["measure"]);
+        if (!validation.valid) return validation;
+        var voice = params.voice || 0;
+        var value = kind === "Dynamic" ? params.dynamic : (params.kind || "normal");
+        var table = kind === "Dynamic" ? dynamicSymbols() : fermataSymbols();
+        if (table[value] === undefined) return { error: "Unknown " + kind.toLowerCase() + " " + value };
+        var staves = staffList(params);
+        var places = [];
+        for (var i = 0; i < staves.length; i++) {
+            var at = chordRestAt(params.measure, params.beat, staves[i], voice);
+            if (at.error) { if (staves.length === 1) return at; continue; }
+            places.push({ staff: staves[i], at: at });
+        }
+        if (!places.length) return { error: "No note or rest there" };
+
+        return executeWithUndo(function() {
+            var added = 0, replaced = 0;
+            for (var p = 0; p < places.length; p++) {
+                var old = annotationsAt(places[p].at.segment, kind, places[p].staff);
+                for (var o = 0; o < old.length; o++) { removeElement(old[o]); replaced++; }
+                var el = newElement(kind === "Dynamic" ? Element.DYNAMIC : Element.FERMATA);
+                if (kind === "Dynamic") {
+                    var syms = table[value], text = "";
+                    for (var s = 0; s < syms.length; s++) text += "<sym>dynamic" + syms[s] + "</sym>";
+                    var types = { ppp: 4, pp: 5, p: 6, mp: 7, mf: 8, f: 9, ff: 10, fff: 11, fp: 15, sf: 17, sfz: 18 };
+                    try { el.dynamicType = types[value]; } catch (e) { console.log("dynamicType: " + e); }
+                    el.text = text;
+                } else {
+                    el.symbol = table[value];
+                }
+                var cursor = curScore.newCursor();
+                cursor.staffIdx = places[p].staff;
+                cursor.voice = voice;
+                cursor.rewindToTick(places[p].at.tick);
+                cursor.add(el);
+                added++;
+            }
+            return { success: true, added: added, replaced: replaced,
+                     message: "Added " + (kind === "Dynamic" ? value : value + " fermata") + " to " + added + " staff/staves" };
+        });
+    }
+
+    // Remove slurs, hairpins, fermatas and/or dynamics that start in a range of measures (beats allowed) and staves.
+    function removeMarks(params) {
+        if (!curScore) return { error: "No score open" };
+        var range = measureRange(params);
+        if (!range.valid) return range;
+        range = applyBeats(range, params);
+        if (range.error) return range;
+        var kinds = params.kinds && params.kinds.length ? params.kinds : ["slurs", "hairpins", "fermatas", "dynamics"];
+        var staves = [];
+        for (var s = range.startStaff; s < range.endStaff; s++) staves.push(s);
+        var voice = params.voice !== undefined ? params.voice : null;
+        var targets = [];
+        var removed = { slurs: 0, hairpins: 0, fermatas: 0, dynamics: 0 };
+        var spKinds = { slurs: "Slur", hairpins: "HairPin" };
+        for (var k in spKinds) {
+            if (kinds.indexOf(k) === -1) continue;
+            var sps = spannersOf(spKinds[k], range.startTick, range.endTick, staves, k === "slurs" ? voice : null);
+            for (var i = 0; i < sps.length; i++) { targets.push(sps[i]); removed[k]++; }
+        }
+        var segKinds = { fermatas: "Fermata", dynamics: "Dynamic" };
+        for (var m = range.firstMeasure; m; m = m.nextMeasure) {
+            for (var seg = m.firstSegment; seg; seg = seg.nextInMeasure) {
+                if (seg.tick < range.startTick || seg.tick >= range.endTick) continue;
+                for (var sk in segKinds) {
+                    if (kinds.indexOf(sk) === -1) continue;
+                    for (var st = 0; st < staves.length; st++) {
+                        var anns = annotationsAt(seg, segKinds[sk], staves[st]);
+                        for (var a = 0; a < anns.length; a++) { targets.push(anns[a]); removed[sk]++; }
+                    }
+                }
+            }
+            if (measureStartTick(m) >= measureStartTick(range.lastMeasure)) break;
+        }
+        if (!targets.length) return { success: true, removed: removed, message: "Nothing to remove" };
+        var result = executeWithUndo(function() {
+            for (var t = 0; t < targets.length; t++) removeElement(targets[t]);
+            return { success: true };
+        });
+        if (result && result.error) return result;
+        return { success: true, removed: removed };
+    }
+
+    // ========================================
+    // COPY, TRANSPOSE, CHECK BARS
+    // ========================================
+
+    // Pitches of every note in a range and staves (to check a transposition).
+    function rangePitches(range) {
+        var out = [];
+        forEachChord(range, [0, 1, 2, 3], function(chord) {
+            var notes = chord.notes || [];
+            for (var n = 0; n < notes.length; n++) out.push(notes[n].pitch);
+        });
+        return out;
+    }
+
+    // Transpose the notes of a range of measures (beats allowed) and staves by a number of semitones,
+    // as the up/down arrow keys do (MuseScore picks the spelling).
+    function transposeRange(params) {
+        if (!curScore) return { error: "No score open" };
+        var range = measureRange(params);
+        if (!range.valid) return range;
+        range = applyBeats(range, params);
+        if (range.error) return range;
+        var semitones = params.semitones || 0;
+        if (!semitones) return { error: "semitones must not be 0" };
+        if (Math.abs(semitones) > 48) return { error: "At most 4 octaves" };
+        var before = rangePitches(range);
+        if (!before.length) return { error: "No notes in that range" };
+
+        // MuseScore's pitch commands are their own undo steps: run outside startCmd (inside, they crash it)
+        return (function() {
+            curScore.selection.clear();
+            curScore.selection.selectRange(range.startTick, selectionEndTick(range.endTick), range.startStaff, range.endStaff);
+            var steps = Math.abs(semitones);
+            var octaves = Math.floor(steps / 12);
+            for (var o = 0; o < octaves; o++) cmd(semitones > 0 ? "pitch-up-octave" : "pitch-down-octave");
+            for (var s = 0; s < steps % 12; s++) cmd(semitones > 0 ? "pitch-up" : "pitch-down");
+            var after = rangePitches(range);
+            for (var i = 0; i < before.length; i++) {
+                if (after[i] !== before[i] + semitones) return { error: "MuseScore did not transpose every note (a note out of range?); undo to go back" };
+            }
+            curScore.selection.clear();
+            return { success: true, notes: before.length, message: "Transposed " + before.length + " note(s) by " + semitones + " semitone(s)" };
+        })();
+    }
+
+    // Copy the notes and rests of one staff and voice over a range of measures (beats allowed) to another
+    // staff and/or voice, starting at the same place (or at toMeasure/toBeat). The target's music there is
+    // overwritten. Pitches, durations and ties are copied (not tuplets, lyrics or markings), optionally
+    // transposed by `semitones`.
+    function copyPassage(params) {
+        if (!curScore) return { error: "No score open" };
+        var range = measureRange({ startMeasure: params.startMeasure, endMeasure: params.endMeasure, startStaff: 0 });
+        if (!range.valid) return range;
+        range = applyBeats(range, params);
+        if (range.error) return range;
+        var fromStaff = params.fromStaff || 0, fromVoice = params.fromVoice || 0;
+        var toStaff = params.toStaff !== undefined ? params.toStaff : fromStaff;
+        var toVoice = params.toVoice !== undefined ? params.toVoice : fromVoice;
+        var shift = params.semitones || 0;
+        if (toStaff < 0 || toStaff >= curScore.nstaves || fromStaff < 0 || fromStaff >= curScore.nstaves) return { error: "Invalid staff" };
+        if (toStaff === fromStaff && toVoice === fromVoice && !params.toMeasure) return { error: "Source and target are the same" };
+        var targetTick = range.startTick;
+        if (params.toMeasure) {
+            var tm = getMeasure(params.toMeasure);
+            if (!tm) return { error: "No measure " + params.toMeasure };
+            targetTick = measureStartTick(tm) + Math.round(((params.toBeat || 1) - 1) * beatTicks(tm));
+        }
+
+        var items = [];
+        var track = fromStaff * 4 + fromVoice;
+        for (var m = range.firstMeasure; m; m = m.nextMeasure) {
+            for (var seg = m.firstSegment; seg; seg = seg.nextInMeasure) {
+                if (seg.tick < range.startTick || seg.tick >= range.endTick) continue;
+                var el = seg.elementAt(track);
+                if (!el || (el.name !== "Chord" && el.name !== "Rest")) continue;
+                if (el.tuplet) return { error: "The passage has tuplets, which this copy does not handle" };
+                var item = { tick: seg.tick, ticks: el.duration.ticks, rest: el.name === "Rest", pitches: [], tied: [] };
+                if (!item.rest) {
+                    for (var n = 0; n < el.notes.length; n++) {
+                        item.pitches.push(el.notes[n].pitch + shift);
+                        item.tied.push(el.notes[n].tieForward ? true : false);
+                    }
+                }
+                items.push(item);
+            }
+            if (measureStartTick(m) >= measureStartTick(range.lastMeasure)) break;
+        }
+        if (!items.length) return { error: "Nothing to copy in staff " + fromStaff + ", voice " + (fromVoice + 1) };
+
+        return executeWithUndo(function() {
+            var cursor = curScore.newCursor();
+            cursor.staffIdx = toStaff;
+            cursor.voice = toVoice;
+            var offset = targetTick - range.startTick;
+            for (var i = 0; i < items.length; i++) {
+                var it = items[i];
+                cursor.rewindToTick(it.tick + offset);
+                if (cursor.tick !== it.tick + offset) throw new Error("Cannot place a note at tick " + (it.tick + offset) + " in voice " + (toVoice + 1) + " (fill that voice with rests first)");
+                cursor.setDuration(it.ticks, 1920);
+                if (it.rest) cursor.addRest();
+                else {
+                    cursor.addNote(it.pitches[0], false);
+                    for (var p = 1; p < it.pitches.length; p++) {
+                        cursor.rewindToTick(it.tick + offset);
+                        cursor.addNote(it.pitches[p], true);
+                    }
+                }
+            }
+            // ties, now that every chord is written
+            var tiedCount = 0;
+            for (var j = 0; j < items.length - 1; j++) {
+                for (var q = 0; q < items[j].tied.length; q++) {
+                    if (!items[j].tied[q]) continue;
+                    var c = createCursor({ startTick: items[j].tick + offset, startStaff: toStaff, voice: toVoice });
+                    var note = c.element && c.element.notes ? noteWithPitch(c.element, items[j].pitches[q]) : null;
+                    if (note && !note.tieForward) {
+                        curScore.selection.clear();
+                        curScore.selection.select(note, false);
+                        cmd("tie");
+                        tiedCount++;
+                    }
+                }
+            }
+            curScore.selection.clear();
+            return { success: true, copied: items.length, ties: tiedCount,
+                     message: "Copied " + items.length + " note(s)/rest(s) to staff " + toStaff + ", voice " + (toVoice + 1) };
+        });
+    }
+
+    // For each measure in the range, the written length of each voice of each staff, compared to the measure's
+    // actual length. Voice 1 must fill the measure; voices 2-4 may be absent or partial, never too long.
+    function checkMeasures(params) {
+        if (!curScore) return { error: "No score open" };
+        var range = measureRange({ startMeasure: params.startMeasure || 1, endMeasure: params.endMeasure || curScore.nmeasures,
+                                   startStaff: params.startStaff, endStaff: params.endStaff });
+        if (!range.valid) return range;
+        var problems = [];
+        var irregular = [];
+        var index = range.startMeasure;
+        for (var m = range.firstMeasure; m; m = m.nextMeasure, index++) {
+            var length = measureEndTick(m) - measureStartTick(m);
+            var nominal = m.timesigNominal ? m.timesigNominal.numerator * 1920 / m.timesigNominal.denominator : length;
+            if (length !== nominal) irregular.push({ measure: index, lengthTicks: length, timeSignatureTicks: nominal });
+            for (var s = range.startStaff; s < range.endStaff; s++) {
+                for (var v = 0; v < 4; v++) {
+                    var total = 0, any = false;
+                    for (var seg = m.firstSegment; seg; seg = seg.nextInMeasure) {
+                        var el = seg.elementAt(s * 4 + v);
+                        if (el && (el.name === "Chord" || el.name === "Rest" || el.name === "MeasureRepeat")) {
+                            total += el.actualDuration ? el.actualDuration.ticks : 0;
+                            any = true;
+                        }
+                    }
+                    if (!any) continue;
+                    if (total > length || (v === 0 && total < length)) {
+                        problems.push({ measure: index, staff: s, voice: v, writtenTicks: total, measureTicks: length,
+                                        problem: total > length ? "too long" : "incomplete" });
+                    }
+                }
+            }
+            if (index >= range.endMeasure) break;
+        }
+        return { success: true, problems: problems, irregularMeasures: irregular,
+                 message: problems.length ? problems.length + " problem(s)" : "Every measure checked is complete" };
+    }
+
     // Articulation names used by the tools, as SMuFL symbols (the hi-hat ones are MuseScore's palette symbols)
     function articulationSymbols() {
         return {
@@ -2234,7 +2631,11 @@ MuseScore {
             accent: SymId.articAccentAbove,
             marcato: SymId.articMarcatoAbove,
             staccato: SymId.articStaccatoAbove,
-            tenuto: SymId.articTenutoAbove
+            tenuto: SymId.articTenutoAbove,
+            staccatissimo: SymId.articStaccatissimoAbove,
+            portato: SymId.articTenutoStaccatoAbove,
+            accent_staccato: SymId.articAccentStaccatoAbove,
+            marcato_staccato: SymId.articMarcatoStaccatoAbove
         };
     }
 
