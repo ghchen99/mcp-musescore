@@ -179,7 +179,11 @@ def setup_arranging_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
             raise ToolError(
                 f"Exports may only go inside {', '.join(map(str, roots))} (set MUSESCORE_EXPORT_DIRS to change this)"
             )
-        pages = list(target.parent.glob(f"{target.stem}-*{target.suffix}")) if ext in {"png", "svg"} else []
+        pages = (
+            [p for p in target.parent.iterdir()
+             if p.name.startswith(target.stem + "-") and p.name.lower().endswith(target.suffix.lower())]
+            if ext in {"png", "svg"} else []
+        )
         if any(p.is_symlink() for p in pages):
             raise ToolError("A page file there is a symbolic link; refusing to write through it")
         if pages and not overwrite:
@@ -190,5 +194,6 @@ def setup_arranging_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
             raise ToolError(f"The folder {target.parent} does not exist")
         result = await client.request("exportScore", {"path": str(target)})
         # PNG and SVG are written one file per page (name-1.png, ...)
-        written = sorted(str(p) for p in target.parent.glob(f"{target.stem}*{target.suffix}"))
+        written = sorted(str(p) for p in target.parent.iterdir()
+                         if p.name.startswith(target.stem) and p.name.lower().endswith(target.suffix.lower()))
         return {**result, "files": written if ext in {"png", "svg"} else [str(target)]}
