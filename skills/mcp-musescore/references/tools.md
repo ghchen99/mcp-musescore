@@ -109,6 +109,11 @@ To compress a score: call `find_repeated_measures`, then run each passage's `app
 - `export_score(path, overwrite)` - Export the open score to PDF, MP3, WAV, OGG, FLAC, MIDI, MusicXML, PNG or SVG
 - Repeat signs and jumps (Segno, Coda, To Coda, Fine, D.C., D.S.): `add_marker`; system/page breaks: `add_break`
 
+## Ornaments and Lines
+- `add_chord_mark(measure, mark, beat, staff, voice, grace_pitch)` - Trill, mordent, turn, acciaccatura/appoggiatura, arpeggio, tremolo, breath, caesura, "a tempo"
+- `add_line(start_measure, line, end_measure, start_beat, end_beat, staff)` - Trill line, 8va/8vb/15ma/15mb, pedal, rit./accel.
+- Not possible from a plugin in MuseScore 4.7: glissandos and staff brackets/braces (add them by hand)
+
 ## Drum charts and measure-repeat signs
 
 | MCP tool | Parameters | What it does |

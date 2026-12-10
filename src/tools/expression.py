@@ -19,7 +19,7 @@ END_NOTE_HELP = (
 VOICE_HELP = "Voice, 0-based (0 = voice 1, 1 = voice 2, ...)"
 STAFF_HELP = "Staff, 0-based (in a choir score: 0 = top staff, e.g. soprano)"
 
-Kind = Literal["slurs", "hairpins", "fermatas", "dynamics"]
+Kind = Literal["slurs", "hairpins", "fermatas", "dynamics", "lines"]
 
 
 def setup_expression_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
@@ -156,7 +156,8 @@ def setup_expression_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
 
     @mcp.tool(
         description=(
-            "Remove slurs, hairpins, fermatas and/or dynamics that start in a range of bars (and beats) and staves."
+            "Remove slurs, hairpins, fermatas, dynamics and/or lines (trill lines, 8va/8vb, pedal, rit./accel.) that "
+            "start in a range of bars (and beats) and staves."
         ),
         tags={"notation"},
     )
@@ -170,6 +171,7 @@ def setup_expression_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
             "hairpins",
             "fermatas",
             "dynamics",
+            "lines",
         ],
         first_staff: Annotated[int, "First staff (0-based)"] = 0,
         last_staff: Annotated[
@@ -191,3 +193,68 @@ def setup_expression_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
         if voice is not None:
             params["voice"] = voice
         return await send(client, bars, "removeMarks", params)
+
+
+MARKS = Literal[
+    "trill", "mordent", "inverted_mordent", "turn", "inverted_turn",
+    "acciaccatura", "appoggiatura", "arpeggio", "arpeggio_up", "arpeggio_down",
+    "tremolo_8", "tremolo_16", "tremolo_32", "breath", "caesura", "a_tempo",
+]
+LINES = Literal["trill_line", "ottava_8va", "ottava_8vb", "ottava_15ma", "ottava_15mb", "pedal", "rit", "accel"]
+
+
+def setup_ornament_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
+    """Register the ornament/chord-mark and line tools.
+
+    Args:
+        mcp (FastMCP): The MCP server.
+        client (MuseScoreClient): The client connected to the plugin.
+    """
+
+    @mcp.tool(
+        description=(
+            "Add a mark to the note (or rest, for breath/caesura/a_tempo) at a bar and beat: ornaments 'trill', "
+            "'mordent', 'inverted_mordent', 'turn', 'inverted_turn'; grace notes 'acciaccatura', 'appoggiatura' "
+            "(at grace_pitch, MIDI, else the main note's pitch); 'arpeggio' (also _up, _down); single-note "
+            "tremolo 'tremolo_8', 'tremolo_16', 'tremolo_32'; 'breath' (comma after the note), 'caesura' (//); "
+            "'a_tempo' (text above the system). Undo with undo."
+        ),
+        tags={"notation"},
+    )
+    async def add_chord_mark(
+        measure: Annotated[Bar, f"Bar, {BAR_HELP}"],
+        mark: Annotated[MARKS, "The mark"],
+        beat: Annotated[float, POSITION_BEAT_HELP] = 1,
+        staff: Annotated[int, STAFF_HELP] = 0,
+        voice: Annotated[int, VOICE_HELP] = 0,
+        grace_pitch: Annotated[Optional[int], "MIDI pitch of a grace note (e.g. 74 = D5)"] = None,
+    ):
+        bars = await bar_numbers(client)
+        params = {"measure": bars.position(measure), "beat": beat, "mark": mark, "staff": staff, "voice": voice}
+        if grace_pitch is not None:
+            params["gracePitch"] = grace_pitch
+        return await send(client, bars, "addChordMark", params)
+
+    @mcp.tool(
+        description=(
+            "Add a line over a range of one staff, from the note at start_measure/start_beat to the end of the "
+            "note at end_measure/end_beat: 'trill_line' (tr~~~), 'ottava_8va', 'ottava_8vb', 'ottava_15ma', "
+            "'ottava_15mb', 'pedal' (piano pedal), 'rit' or 'accel' (rit./accel. with a dashed line, which also "
+            "changes the playback tempo). Remove with remove_marks(kinds=['lines'])."
+        ),
+        tags={"notation"},
+    )
+    async def add_line(
+        start_measure: Annotated[Bar, f"First bar, {BAR_HELP}"],
+        line: Annotated[LINES, "The line"],
+        end_measure: Annotated[Optional[Bar], "Last bar. Defaults to start_measure."] = None,
+        start_beat: Annotated[float, POSITION_BEAT_HELP] = 1,
+        end_beat: Annotated[Optional[float], END_NOTE_HELP] = None,
+        staff: Annotated[int, STAFF_HELP] = 0,
+    ):
+        bars = await bar_numbers(client)
+        first, last = bars.bounds(start_measure, end_measure if end_measure is not None else start_measure)
+        params = {"startMeasure": first, "endMeasure": last, "startBeat": start_beat, "line": line, "staff": staff}
+        if end_beat is not None:
+            params["endBeat"] = end_beat
+        return await send(client, bars, "addLine", params)

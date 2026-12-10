@@ -116,6 +116,8 @@ MuseScore {
             case "transposeRange":          return transposeRange(command.params);
             case "copyPassage":             return copyPassage(command.params);
             case "checkMeasures":           return checkMeasures(command.params);
+            case "addChordMark":            return addChordMark(command.params);
+            case "addLine":                 return addLine(command.params);
             case "ghostNotes":              return ghostNotes(command.params);
             case "beamOverRests":           return beamOverRests(command.params);
             case "removeAnnotations":       return removeAnnotations(command.params);
@@ -2426,11 +2428,14 @@ MuseScore {
         for (var s = range.startStaff; s < range.endStaff; s++) staves.push(s);
         var voice = params.voice !== undefined ? params.voice : null;
         var targets = [];
-        var removed = { slurs: 0, hairpins: 0, fermatas: 0, dynamics: 0 };
-        var spKinds = { slurs: "Slur", hairpins: "HairPin" };
+        var removed = { slurs: 0, hairpins: 0, fermatas: 0, dynamics: 0, lines: 0 };
+        var spKinds = { slurs: "Slur", hairpins: "HairPin", lines: ["Trill", "Ottava", "Pedal", "GradualTempoChange"] };
         for (var k in spKinds) {
             if (kinds.indexOf(k) === -1) continue;
-            var sps = spannersOf(spKinds[k], range.startTick, range.endTick, staves, k === "slurs" ? voice : null);
+            var names = [].concat(spKinds[k]);
+            var sps = [];
+            for (var nn = 0; nn < names.length; nn++)
+                sps = sps.concat(spannersOf(names[nn], range.startTick, range.endTick, staves, k === "slurs" ? voice : null));
             for (var i = 0; i < sps.length; i++) { targets.push(sps[i]); removed[k]++; }
         }
         var segKinds = { fermatas: "Fermata", dynamics: "Dynamic" };
@@ -2620,6 +2625,135 @@ MuseScore {
         }
         return { success: true, problems: problems, irregularMeasures: irregular,
                  message: problems.length ? problems.length + " problem(s)" : "Every measure checked is complete" };
+    }
+
+    // ========================================
+    // ORNAMENTS, LINES AND OTHER NOTATION
+    // ========================================
+
+    function ornamentSymbols() {
+        return { trill: SymId.ornamentTrill, mordent: SymId.ornamentMordent, inverted_mordent: SymId.ornamentShortTrill,
+                 turn: SymId.ornamentTurn, inverted_turn: SymId.ornamentTurnInverted };
+    }
+
+    // Line spanners: element type and how to set its kind
+    function lineSpanners() {
+        return {
+            trill_line: { type: Element.TRILL, name: "Trill" },
+            ottava_8va: { type: Element.OTTAVA, name: "Ottava", ottavaType: 0 },
+            ottava_8vb: { type: Element.OTTAVA, name: "Ottava", ottavaType: 1 },
+            ottava_15ma: { type: Element.OTTAVA, name: "Ottava", ottavaType: 2 },
+            ottava_15mb: { type: Element.OTTAVA, name: "Ottava", ottavaType: 3 },
+            pedal: { type: Element.PEDAL, name: "Pedal" },
+            rit: { type: Element.GRADUAL_TEMPO_CHANGE, name: "GradualTempoChange", text: "rit." },
+            accel: { type: Element.GRADUAL_TEMPO_CHANGE, name: "GradualTempoChange", text: "accel." }
+        };
+    }
+
+    // Marks on one chord: ornaments, arpeggio, tremolo, breath, caesura, grace notes, "a tempo" text.
+    function addChordMark(params) {
+        if (!curScore) return { error: "No score open" };
+        var validation = validateParams(params, ["measure", "mark"]);
+        if (!validation.valid) return validation;
+        var staff = params.staff || 0, voice = params.voice || 0, mark = params.mark;
+        var at = chordRestAt(params.measure, params.beat, staff, voice);
+        if (at.error) return at;
+        var chord = at.element;
+        var needsChord = mark !== "breath" && mark !== "caesura" && mark !== "a_tempo";
+        if (needsChord && chord.name !== "Chord") return { error: "There is a rest there, not a note" };
+        var orn = ornamentSymbols()[mark];
+
+        if (mark === "acciaccatura" || mark === "appoggiatura") {
+            // MuseScore's grace-note commands are their own undo steps: run outside startCmd
+            var before = (chord.graceNotes || []).length;
+            curScore.selection.clear();
+            curScore.selection.select(chord.notes[0], false);
+            cmd(mark);
+            var again = chordRestAt(params.measure, params.beat, staff, voice).element;
+            var graces = again.graceNotes || [];
+            if (graces.length <= before) return { error: "MuseScore did not add the grace note" };
+            var steps = params.gracePitch !== undefined ? params.gracePitch - chord.notes[0].pitch : 0;
+            if (steps) {
+                curScore.selection.clear();
+                curScore.selection.select(graces[graces.length - 1].notes[0], false);
+                for (var s = 0; s < Math.abs(steps); s++) cmd(steps > 0 ? "pitch-up" : "pitch-down");
+            }
+            curScore.selection.clear();
+            return { success: true, message: "Added " + mark + (steps ? " (pitch " + params.gracePitch + ")" : "") };
+        }
+
+        return executeWithUndo(function() {
+            var el;
+            if (orn !== undefined) {
+                el = newElement(Element.ORNAMENT);
+                el.symbol = orn;
+                chord.add(el);
+            } else if (mark === "arpeggio" || mark === "arpeggio_up" || mark === "arpeggio_down") {
+                el = newElement(Element.ARPEGGIO);
+                var ca = curScore.newCursor();
+                ca.staffIdx = staff; ca.voice = voice;
+                ca.rewindToTick(at.tick);
+                ca.add(el);
+                if (mark !== "arpeggio") el.arpeggioType = mark === "arpeggio_up" ? 1 : 2;
+            } else if (mark === "tremolo_8" || mark === "tremolo_16" || mark === "tremolo_32") {
+                el = newElement(Element.TREMOLO_SINGLECHORD);
+                var ct = curScore.newCursor();
+                ct.staffIdx = staff; ct.voice = voice;
+                ct.rewindToTick(at.tick);
+                ct.add(el);
+                el.tremoloType = mark === "tremolo_8" ? 0 : mark === "tremolo_16" ? 1 : 2;
+            } else if (mark === "breath" || mark === "caesura") {
+                el = newElement(Element.BREATH);
+                el.symbol = mark === "breath" ? SymId.breathMarkComma : SymId.caesura;
+                var c = curScore.newCursor();
+                c.staffIdx = staff; c.voice = voice;
+                c.rewindToTick(at.tick + chord.actualDuration.ticks);
+                c.add(el);
+            } else if (mark === "a_tempo") {
+                el = newElement(Element.SYSTEM_TEXT);
+                el.text = "a tempo";
+                var c2 = curScore.newCursor();
+                c2.staffIdx = staff; c2.voice = voice;
+                c2.rewindToTick(at.tick);
+                c2.add(el);
+            } else {
+                return { error: "Unknown mark " + mark };
+            }
+            return { success: true, message: "Added " + mark };
+        });
+    }
+
+    // Lines over a range: trill line, 8va/8vb/15ma/15mb, pedal, rit./accel. From the note at the start to
+    // the end of the note at the end (endBeat "last" by default).
+    function addLine(params) {
+        if (!curScore) return { error: "No score open" };
+        var validation = validateParams(params, ["startMeasure", "line"]);
+        if (!validation.valid) return validation;
+        var spec = lineSpanners()[params.line];
+        if (!spec) return { error: "Unknown line " + params.line };
+        var staff = params.staff || 0;
+        var a = chordRestAt(params.startMeasure, params.startBeat, staff, 0);
+        if (a.error) return a;
+        var b = chordRestAt(params.endMeasure || params.startMeasure, params.endBeat || "last", staff, 0);
+        if (b.error) return b;
+        var endTick = b.tick + b.element.actualDuration.ticks;
+        if (endTick <= a.tick) return { error: "The line's end must come after its start" };
+        var before = spannersOf(spec.name, 0, 1e9, null).length;
+
+        return executeWithUndo(function() {
+            var sp = newElement(spec.type);
+            sp.spannerTick = fraction(a.tick, 1920);
+            sp.spannerTicks = fraction(endTick - a.tick, 1920);
+            if (spec.ottavaType !== undefined) sp.ottavaType = spec.ottavaType;
+            if (spec.text) { try { sp.beginText = spec.text; } catch (e) {} }
+            var cursor = curScore.newCursor();
+            cursor.staffIdx = staff;
+            cursor.voice = 0;
+            cursor.rewindToTick(a.tick);
+            cursor.add(sp);
+            if (spannersOf(spec.name, 0, 1e9, null).length <= before) throw new Error("MuseScore did not add the line");
+            return { success: true, message: "Added " + params.line + " in staff " + staff };
+        });
     }
 
     // Articulation names used by the tools, as SMuFL symbols (the hi-hat ones are MuseScore's palette symbols)

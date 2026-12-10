@@ -24,6 +24,8 @@ MOCK_GAPS = {
     "transposeRange",
     "copyPassage",
     "checkMeasures",
+    "addChordMark",
+    "addLine",
     "deleteSelection",
     "insertMeasure",
     "nextElement",

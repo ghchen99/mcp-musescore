@@ -2663,3 +2663,29 @@ def test_copy_transpose_check_and_export(tmp_path):
     assert results["transposeRange"]["notes"] > 0
     assert results["checkMeasures"]["problems"] == []
     assert pdf.stat().st_size > 1000 and mid.stat().st_size > 50
+
+
+def test_ornaments_and_lines(tmp_path):
+    out = tmp_path / "out.mscz"
+    marks = ["trill", "mordent", "turn", "arpeggio", "tremolo_16", "breath", "caesura", "a_tempo"]
+    lines = ["trill_line", "ottava_8va", "pedal", "rit"]
+    commands = [
+        {"action": "addChordMark", "params": {"measure": 1 + i, "mark": m}}
+        for i, m in enumerate(marks)
+    ] + [
+        {"action": "addLine", "params": {"startMeasure": 1 + i, "endMeasure": 2 + i, "line": l, "staff": 1}}
+        for i, l in enumerate(lines)
+    ] + [
+        {"action": "addChordMark", "params": {"measure": 2, "mark": "acciaccatura", "gracePitch": 72}},
+        {"action": "removeMarks", "params": {"startMeasure": 4, "endMeasure": 4, "kinds": ["lines"]}},
+    ]
+    results = run(commands, JAZZ, out=out)
+    for entry in results:
+        assert entry["result"].get("success"), entry
+    assert results[-1]["result"]["removed"]["lines"] == 1
+    with zipfile.ZipFile(out) as z:
+        name = next(n for n in z.namelist() if n.endswith(".mscx") and "/" not in n)
+        xml = z.read(name).decode("utf-8")
+    for tag in ["<Ornament>", "<Arpeggio>", "<TremoloSingleChord>", "<Breath>", '<Spanner type="Trill">',
+                '<Spanner type="Ottava">', '<Spanner type="Pedal">', "<acciaccatura/>"]:
+        assert tag in xml, tag

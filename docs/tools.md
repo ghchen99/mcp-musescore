@@ -95,6 +95,11 @@ Everything these tools add can be taken off again, so a chart can be refined ste
 - `export_score(path, overwrite)` - Export the open score to PDF, MP3, WAV, OGG, FLAC, MIDI, MusicXML, PNG or SVG
 - Repeat signs and jumps (Segno, Coda, To Coda, Fine, D.C., D.S.): `add_marker`; system/page breaks: `add_break`
 
+## Ornaments and Lines
+- `add_chord_mark(measure, mark, beat, staff, voice, grace_pitch)` - Trill, mordent, turn, acciaccatura/appoggiatura, arpeggio, tremolo, breath, caesura, "a tempo"
+- `add_line(start_measure, line, end_measure, start_beat, end_beat, staff)` - Trill line, 8va/8vb/15ma/15mb, pedal, rit./accel.
+- Not possible from a plugin in MuseScore 4.7: glissandos and staff brackets/braces (add them by hand)
+
 ## Chord Symbols
 - `set_chord_symbol(measure, chord, beat, staff)` - Set the chord symbol on a beat (default beat 1, staff 0): adds one, or changes the one there and returns its old name under `replaced`. MuseScore reads the name as when typed (`Bb7`, `F#m7b5`, `C/E`). On a beat that no note or rest starts on (inside a half note, say), a chord symbol already there can be changed, but a plugin can't add a new one: that is refused, with the beats that have one, and the user can add it in MuseScore by hand
 - `move_chord_symbol(measure, to_measure, beat, to_beat, staff)` - Move a chord symbol, keeping its name (MuseScore can only delete and add it again, so a moved chord symbol loses any position or font set on it by hand). Chord symbols imported from MusicXML have no readable name until the score is saved, closed and opened again (saving alone is not enough; `get_score` says so); those are refused, so ask the user for the name and use `set_chord_symbol` instead. A target beat that already has a chord symbol, or that no note or rest starts on, is refused too

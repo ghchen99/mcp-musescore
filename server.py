@@ -13,6 +13,7 @@ from src.tools import (
     setup_expression_tools,
     setup_formatting_tools,
     setup_navigation_tools,
+    setup_ornament_tools,
     setup_notes_measures_tools,
     setup_render_tools,
     setup_score_file_tools,
@@ -46,6 +47,7 @@ setup_structure_tools(mcp, client)
 setup_formatting_tools(mcp, client)
 setup_expression_tools(mcp, client)
 setup_arranging_tools(mcp, client)
+setup_ornament_tools(mcp, client)
 setup_score_file_tools(mcp, client)
 setup_style_tools(mcp, client)
 setup_render_tools(mcp, client)
