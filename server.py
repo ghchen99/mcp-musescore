@@ -23,6 +23,7 @@ from src.tools import (
     setup_structure_tools,
     setup_style_tools,
     setup_time_tempo_tools,
+    setup_voice_tools,
 )
 
 # Set up logging
@@ -46,6 +47,11 @@ def create_server(client) -> FastMCP:
             "Click Start Bridge in the MCP tab of each new window. Use create_score/open_score for new windows, save_score for existing native files, "
             "and save_score_copy/export_score for copies. Creating/opening a file does not change the selected target. "
             "A saved copy does not change the open document path or clear its unsaved state. "
+            "For overlapping polyphonic parts within one staff, use get_voice_content before "
+            "create_voice, clear_voice, add_voice_note/add_voice_rest or exchange_voices. These tools use voices 1–4, "
+            "staff indices starting at 0, and measure numbers starting at 1. "
+            "There are four fixed voice slots per staff; create activates an empty slot, clear removes its contents. "
+            "Voice writes replace content in that voice at the explicit position and do not save. "
         ),
     )
     setup_connection_tools(mcp, client)
@@ -63,6 +69,7 @@ def create_server(client) -> FastMCP:
     setup_style_tools(mcp, client)
     setup_render_tools(mcp, client)
     setup_file_tools(mcp, client)
+    setup_voice_tools(mcp, client)
     return mcp
 
 

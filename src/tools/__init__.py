@@ -14,6 +14,7 @@ from .staff_instruments import setup_staff_instruments_tools
 from .structure import setup_structure_tools
 from .style import setup_style_tools
 from .time_tempo import setup_time_tempo_tools
+from .voices import setup_voice_tools
 
 __all__ = [
     "setup_connection_tools",
@@ -31,4 +32,5 @@ __all__ = [
     "setup_style_tools",
     "setup_render_tools",
     "setup_file_tools",
+    "setup_voice_tools",
 ]

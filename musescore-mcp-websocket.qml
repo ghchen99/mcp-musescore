@@ -366,6 +366,13 @@ MuseScore {
             case "getFileInfo":             return getFileInfo();
             case "saveCurrentScore":        return saveCurrentScore(command.params);
             case "writeScoreFile":          return writeScoreFile(command.params);
+            // Explicit polyphonic voices (staff 0-based, voice 1-based).
+            case "getVoiceContent":         return getVoiceContent(command.params);
+            case "addVoiceNote":            return writeVoiceElement(command.params, false);
+            case "addVoiceRest":            return writeVoiceElement(command.params, true);
+            case "exchangeVoices":          return exchangeVoices(command.params);
+            case "createVoice":             return changeVoiceContents(command.params, false);
+            case "clearVoice":              return changeVoiceContents(command.params, true);
             // Core operations
             case "getScore":                return getScore(command.params);
             case "syncStateToSelection":    return syncStateToSelection();
@@ -4510,6 +4517,335 @@ MuseScore {
         }
         return {success: true, path: params.path,
                 scoreId: BridgeState.observeScore(curScore), document_path_changed: false};
+    }
+
+    // Explicit voices (1..4)
+    function voiceInteger(value, minimum, maximum, name) {
+        if (typeof value !== "number" || !isFinite(value) || Math.floor(value) !== value || value < minimum || value > maximum) {
+            throw new Error(name + " must be an integer between " + minimum + " and " + maximum);
+        }
+        return value;
+    }
+
+    function voiceMeasureRange(params) {
+        if (!curScore) throw new Error("No score open");
+        params = params || {};
+        var staff = voiceInteger(params.staff, 0, curScore.nstaves - 1, "staff");
+        var first = voiceInteger(params.firstMeasure === undefined ? 1 : params.firstMeasure, 1, curScore.nmeasures, "firstMeasure");
+        var last = voiceInteger(params.lastMeasure === undefined ? curScore.nmeasures : params.lastMeasure, first, curScore.nmeasures, "lastMeasure");
+        var measures = [];
+        var measure = curScore.firstMeasure;
+        for (var index = 1; measure && index <= last; index++, measure = measure.nextMeasure) {
+            if (index >= first) {
+                var start = measure.tick.ticks;
+                var end = start + measure.ticks.ticks;
+                if (!(end > start)) throw new Error("Cannot determine actual measure duration");
+                measures.push({measure: index, startTick: start, endTick: end, nativeMeasure: measure});
+            }
+        }
+        if (measures.length !== last - first + 1) throw new Error("Measure range is unavailable");
+        return {staff: staff, firstMeasure: first, lastMeasure: last, measures: measures};
+    }
+
+    function voiceElements(measure, staff, voice) {
+        var result = [];
+        var track = staff * 4 + voice - 1;
+        for (var segment = measure.nativeMeasure.firstSegment; segment && segment.tick < measure.endTick; segment = segment.next) {
+            var element = segment.elementAt(track);
+            var processed = processElement(element);
+            if (!processed) continue;
+            processed.startTick = segment.tick;
+            processed.staff = staff;
+            processed.voice = voice;
+            processed.track = track;
+            processed.isTie = false;
+            if (element.name === "Chord") {
+                for (var n = 0; n < element.notes.length; n++) {
+                    if (element.notes[n].tieForward || element.notes[n].tieBack) processed.isTie = true;
+                }
+            }
+            result.push(processed);
+        }
+        return result;
+    }
+
+    function getVoiceContent(params) {
+        try {
+            var range = voiceMeasureRange(params);
+            var voice = voiceInteger(params.voice, 1, 4, "voice");
+            var measures = [];
+            for (var i = 0; i < range.measures.length; i++) {
+                var measure = range.measures[i];
+                measures.push({measure: measure.measure, startTick: measure.startTick, endTick: measure.endTick,
+                               elements: voiceElements(measure, range.staff, voice)});
+            }
+            return {success: true, staff: range.staff, voice: voice, firstMeasure: range.firstMeasure,
+                    lastMeasure: range.lastMeasure, ticksPerQuarter: division, measures: measures};
+        } catch (e) { return {error: e.toString()}; }
+    }
+
+    function explicitVoiceCursor(staff, voice, tick) {
+        var cursor = curScore.newCursor();
+        cursor.staffIdx = staff;
+        cursor.voice = voice - 1;
+        // rewindToTick skips empty voices. This exact API never searches ahead.
+        if (typeof cursor.rewindToFraction !== "function") throw new Error("Voice editing requires MuseScore 4.6 or later");
+        cursor.rewindToFraction(fraction(tick, division * 4));
+        return cursor;
+    }
+
+    function findVoiceElement(measure, staff, voice, chordsOnly) {
+        var track = staff * 4 + voice - 1;
+        for (var segment = measure.nativeMeasure.firstSegment; segment && segment.tick < measure.endTick; segment = segment.next) {
+            var element = segment.elementAt(track);
+            if (element && element.name === "Chord") return element;
+            if (!chordsOnly && element && element.name === "Rest" && !element.gap) return element;
+        }
+        return null;
+    }
+
+    function fillVoiceMeasure(measure, staff, voice) {
+        var cursor = explicitVoiceCursor(staff, voice, measure.startTick);
+        if (!cursor.segment || cursor.tick !== measure.startTick) throw new Error("Cannot locate measure start");
+        cursor.setDuration(measure.endTick - measure.startTick, division * 4);
+        cursor.addRest();
+        cursor = explicitVoiceCursor(staff, voice, measure.startTick);
+        if (!cursor.element || cursor.element.name !== "Rest") throw new Error("MuseScore did not create a rest");
+        if (cursor.element.actualDuration.ticks !== measure.endTick - measure.startTick) {
+            // Meters such as 5/8 have no single ordinary note duration. The
+            // native duration setter expands/splits rests to cover the bar.
+            cursor.element.duration = fraction(measure.endTick - measure.startTick, division * 4);
+        }
+        var elements = voiceElements(measure, staff, voice);
+        var coveredUntil = measure.startTick;
+        for (var i = 0; i < elements.length; i++) {
+            if (elements[i].name !== "Rest" || elements[i].startTick !== coveredUntil || elements[i].durationTicks <= 0) {
+                throw new Error("MuseScore could not fill this measure with rests; edit rolled back");
+            }
+            coveredUntil += elements[i].durationTicks;
+        }
+        if (coveredUntil !== measure.endTick) throw new Error("Rest duration differs from the measure length; edit rolled back");
+    }
+
+    function changeVoiceContents(params, clear) {
+        var range, voice, pending = [], skipped = [];
+        try {
+            range = voiceMeasureRange(params);
+            voice = voiceInteger(params.voice, 1, 4, "voice");
+            for (var i = 0; i < range.measures.length; i++) {
+                var measure = range.measures[i];
+                var elements = voiceElements(measure, range.staff, voice);
+                if (clear) {
+                    for (var j = 0; j < elements.length; j++) {
+                        if (elements[j].isTuplet || elements[j].isTie) throw new Error("Clearing tied notes or tuplets is not supported; no measures changed");
+                    }
+                }
+                var alreadyRest = elements.length === 1 && elements[0].name === "Rest" &&
+                    elements[0].startTick === measure.startTick && elements[0].durationTicks === measure.endTick - measure.startTick;
+                if ((!clear && elements.length > 0) || (clear && (elements.length === 0 || (voice === 1 && alreadyRest)))) skipped.push(measure.measure);
+                else pending.push(measure);
+            }
+        } catch (e) { return {error: e.toString()}; }
+        var response = {success: true, staff: range.staff, voice: voice, firstMeasure: range.firstMeasure,
+                        lastMeasure: range.lastMeasure, changedMeasures: [], skippedMeasures: skipped,
+                        operation: clear ? "clear_voice" : "create_voice", fixedVoiceSlots: 4};
+        if (pending.length === 0) return response;
+        var untouched = voiceSnapshot(range, [voice]);
+        return executeWithUndo(function() {
+            for (var i = 0; i < pending.length; i++) {
+                var measure = pending[i];
+                if (!clear || voice === 1) fillVoiceMeasure(measure, range.staff, voice);
+                else {
+                    var limit = voiceElements(measure, range.staff, voice).length * 3 + 8;
+                    // Deleting a chord creates a rest. Deleting rests can merge or
+                    // remove neighbouring objects, so never reuse cached wrappers.
+                    for (var step = 0; step < limit; step++) {
+                        var element = findVoiceElement(measure, range.staff, voice, true) ||
+                                      findVoiceElement(measure, range.staff, voice, false);
+                        if (!element) break;
+                        removeElement(element);
+                    }
+                    if (voiceElements(measure, range.staff, voice).length !== 0) {
+                        throw new Error("MuseScore could not fully clear the voice; edit rolled back");
+                    }
+                }
+                response.changedMeasures.push(measure.measure);
+            }
+            if (voiceSnapshot(range, [voice]) !== untouched) throw new Error("Another voice or staff changed; edit rolled back");
+            return response;
+        });
+    }
+
+    function voiceSnapshot(range, excludedVoices) {
+        var snapshot = [];
+        for (var i = 0; i < range.measures.length; i++) {
+            for (var staff = 0; staff < curScore.nstaves; staff++) {
+                for (var voice = 1; voice <= 4; voice++) {
+                    if (staff === range.staff && excludedVoices.indexOf(voice) >= 0) continue;
+                    snapshot.push(voiceElements(range.measures[i], staff, voice));
+                }
+            }
+        }
+        return JSON.stringify(snapshot);
+    }
+
+    function voiceDurationTicks(duration) {
+        if (!duration) throw new Error("duration is required");
+        var numerator = voiceInteger(duration.numerator, 1, 100000, "duration.numerator");
+        var denominator = voiceInteger(duration.denominator, 1, 1024, "duration.denominator");
+        if ((denominator & (denominator - 1)) !== 0) throw new Error("duration.denominator must be a power of two");
+        var ticks = division * 4 * numerator / denominator;
+        if (Math.floor(ticks) !== ticks || ticks <= 0 || ticks > division * 16) throw new Error("Unsupported duration");
+        return ticks;
+    }
+
+    function voiceInsertionPlan(params, isRest) {
+        params = params || {};
+        var range = voiceMeasureRange({staff: params.staff, firstMeasure: params.measure, lastMeasure: params.measure});
+        voiceInteger(params.measure, 1, curScore.nmeasures, "measure");
+        var voice = voiceInteger(params.voice, 1, 4, "voice");
+        var measure = range.measures[0];
+        var tick = measure.startTick + voiceInteger(params.offsetTicks === undefined ? 0 : params.offsetTicks, 0, measure.endTick - measure.startTick - 1, "offsetTicks");
+        var duration = voiceDurationTicks(params.duration);
+        if (tick + duration > measure.endTick) throw new Error("Duration crosses the measure boundary; split the entry into separate measures");
+        if (!isRest) voiceInteger(params.pitch, 0, 127, "pitch");
+        if (params.addToChord !== undefined && typeof params.addToChord !== "boolean") throw new Error("addToChord must be boolean");
+        var elements = voiceElements(measure, range.staff, voice);
+        var anchor = measure.startTick;
+        var atTarget = null;
+        for (var i = 0; i < elements.length; i++) {
+            var element = elements[i];
+            var end = element.startTick + element.durationTicks;
+            if (element.startTick === tick) atTarget = element;
+            if (element.startTick <= tick && end > tick) anchor = element.startTick;
+            else if (end <= tick) anchor = Math.max(anchor, end);
+            if (element.startTick < tick + duration && end > tick) {
+                if (element.isTuplet || element.isTie) throw new Error("Editing tied notes or tuplets is not supported by this voice tool");
+                if (element.name === "Chord" && element.startTick < tick) throw new Error("Position is inside an existing note; choose its onset or replace it first");
+            }
+        }
+        if (params.addToChord === true && (!atTarget || atTarget.name !== "Chord" || atTarget.durationTicks !== duration)) {
+            throw new Error("addToChord requires an existing chord of the same duration at the exact position");
+        }
+        if (params.addToChord === true && atTarget.notes.some(function(note) { return note.pitchMidi === params.pitch; })) {
+            throw new Error("This pitch already exists in the target chord");
+        }
+        // Splitting an ordinary rest creates a missing onset without changing other voices.
+        if (anchor < tick && (tick - anchor) % (division / 32) !== 0) {
+            throw new Error("A new onset inside a rest must be on a 1/128-note grid");
+        }
+        return {range: range, measure: measure, voice: voice, tick: tick, duration: duration, anchor: anchor, atTarget: atTarget};
+    }
+
+    function writeVoiceElement(params, isRest) {
+        var plan;
+        try { plan = voiceInsertionPlan(params, isRest); }
+        catch (e) { return {error: e.toString()}; }
+        var untouched = voiceSnapshot(plan.range, [plan.voice]);
+        return executeWithUndo(function() {
+            var cursor = explicitVoiceCursor(plan.range.staff, plan.voice, plan.anchor);
+            if (!cursor.segment || cursor.tick !== plan.anchor) throw new Error("Cannot locate the beginning of the target voice's rest or gap");
+            // Establish a real onset even when another voice sustains one long note.
+            var fillTick = plan.anchor;
+            while (fillTick < plan.tick) {
+                var gap = plan.tick - fillTick;
+                var step = division * 4;
+                while (step > gap) step /= 2;
+                cursor.setDuration(step, division * 4);
+                cursor.addRest();
+                fillTick += step;
+                cursor = explicitVoiceCursor(plan.range.staff, plan.voice, fillTick);
+                if (!cursor.segment || cursor.tick !== fillTick) throw new Error("Could not create the requested onset");
+            }
+            cursor.setDuration(params.duration.numerator, params.duration.denominator);
+            if (isRest) cursor.addRest();
+            else if (params.addToChord === true) {
+                var note = newElement(Element.NOTE);
+                note.pitch = params.pitch;
+                cursor.add(note);
+            } else cursor.addNote(params.pitch, false);
+            var check = explicitVoiceCursor(plan.range.staff, plan.voice, plan.tick);
+            var written = processElement(check.element);
+            if (!written || written.name !== (isRest ? "Rest" : "Chord") || written.durationTicks !== plan.duration) {
+                throw new Error("MuseScore did not write the requested voice/duration; edit rolled back");
+            }
+            if (!isRest && !written.notes.some(function(note) { return note.pitchMidi === params.pitch; })) {
+                throw new Error("MuseScore did not write the requested pitch; edit rolled back");
+            }
+            if (voiceSnapshot(plan.range, [plan.voice]) !== untouched) {
+                throw new Error("MuseScore changed another voice or staff; edit rolled back");
+            }
+            return {success: true, staff: plan.range.staff, voice: plan.voice, measure: params.measure,
+                    startTick: plan.tick, durationTicks: plan.duration, element: written,
+                    message: isRest ? "Rest written to explicit voice" : "Note written to explicit voice"};
+        });
+    }
+
+    function voiceExchangeSignature(range, voice) {
+        var signature = [];
+        for (var i = 0; i < range.measures.length; i++) {
+            var elements = voiceElements(range.measures[i], range.staff, voice);
+            var silenceStart = range.measures[i].startTick;
+            for (var j = 0; j < elements.length; j++) {
+                var element = elements[j];
+                // Normalize silence: native exchange fills missing voice-1 rests.
+                if (element.name !== "Chord") continue;
+                if (element.startTick > silenceStart) signature.push({restStart: silenceStart, restEnd: element.startTick});
+                delete element.voice;
+                delete element.track;
+                signature.push(element);
+                silenceStart = element.startTick + element.durationTicks;
+            }
+            if (silenceStart < range.measures[i].endTick) signature.push({restStart: silenceStart, restEnd: range.measures[i].endTick});
+        }
+        return JSON.stringify(signature);
+    }
+
+    function exchangeVoices(params) {
+        var range, a, b;
+        try {
+            range = voiceMeasureRange(params);
+            a = voiceInteger(params.voiceA, 1, 4, "voiceA");
+            b = voiceInteger(params.voiceB, 1, 4, "voiceB");
+            if (a === b) throw new Error("Choose two different voices");
+            var excerpts = curScore.excerpts || [];
+            for (var e = 0; e < excerpts.length; e++) {
+                var part = excerpts[e].partScore;
+                if (part && part.is(curScore)) throw new Error("Voice exchange requires the full score, not an extracted part");
+            }
+        } catch (e) { return {error: e.toString()}; }
+        var beforeA = voiceExchangeSignature(range, a);
+        var beforeB = voiceExchangeSignature(range, b);
+        var untouched = voiceSnapshot(range, [a, b]);
+        // Outside startCmd, selectRange resolves its actual segments immediately.
+        // Inside a command it stores deferred range ticks instead.
+        var start = range.measures[0].startTick;
+        try {
+            var end = range.measures[range.measures.length - 1].endTick;
+            curScore.selection.clear();
+            if (!curScore.selection.selectRange(start, end, range.staff, range.staff + 1)) {
+                throw new Error("MuseScore could not select the measure range");
+            }
+            var selection = curScore.selection;
+            var lastMeasure = curScore.lastMeasure;
+            var scoreEnd = lastMeasure.tick.ticks + lastMeasure.ticks.ticks;
+            if (!selection.startSegment || selection.startSegment.tick !== start ||
+                (selection.endSegment && selection.endSegment.tick !== end) ||
+                (!selection.endSegment && end !== scoreEnd) ||
+                selection.startStaff !== range.staff || selection.endStaff !== range.staff + 1) {
+                throw new Error("MuseScore widened the selection (possibly a multimeasure rest); exchange cancelled");
+            }
+        } catch (e) { return {error: e.toString()}; }
+        return executeWithUndo(function() {
+            cmd("voice-x" + Math.min(a, b) + Math.max(a, b));
+            if (voiceExchangeSignature(range, a) !== beforeB || voiceExchangeSignature(range, b) !== beforeA ||
+                voiceSnapshot(range, [a, b]) !== untouched) {
+                throw new Error("Voice exchange was unavailable or affected an unexpected target; edit rolled back. Use the full score, not an extracted part");
+            }
+            selectionState = {startStaff: range.staff, endStaff: range.staff + 1, startTick: start, elements: []};
+            return {success: true, staff: range.staff, voiceA: a, voiceB: b,
+                    firstMeasure: range.firstMeasure, lastMeasure: range.lastMeasure, message: "Voices exchanged over complete measures"};
+        });
     }
 
     function openDockAfterPageInit() {
