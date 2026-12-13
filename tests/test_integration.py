@@ -52,7 +52,9 @@ def run_with_mock(scenario, score=None):
             legacy_client = MuseScoreClient()
             legacy_client.uri = mock.uri
             try:
-                async with Client(server.create_server(legacy_client)) as mcp_client:
+                async with Client(
+                    server.create_server(legacy_client)
+                ) as mcp_client:
                     await scenario(mcp_client, mock)
             finally:
                 await legacy_client.close()

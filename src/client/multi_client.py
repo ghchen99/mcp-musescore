@@ -1,5 +1,7 @@
 """Route tools to explicitly identified MuseScore documents through a local broker."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 import os
@@ -22,7 +24,8 @@ class MultiMuseScoreClient(MuseScoreClient):
 
     def __init__(
         self, port: int = 8766, *, autostart: bool = True, timeout: float = 35
-    ):
+    ) -> None:
+        """Configure the local broker and start with an empty selection."""
         self.port = port
         self.uri = f"ws://127.0.0.1:{port}/client"
         self.autostart = autostart
@@ -31,7 +34,7 @@ class MultiMuseScoreClient(MuseScoreClient):
         self.selected_score = None
         self._start_lock = asyncio.Lock()
 
-    async def _health(self):
+    async def _health(self) -> bool:
         writer = None
         try:
             try:
@@ -93,7 +96,8 @@ class MultiMuseScoreClient(MuseScoreClient):
                 except OSError:
                     pass
 
-    async def ensure_broker(self):
+    async def ensure_broker(self) -> None:
+        """Ensure the broker is reachable, starting it if configured."""
         async with self._start_lock:
             if await self._health():
                 return
@@ -127,7 +131,7 @@ class MultiMuseScoreClient(MuseScoreClient):
                 f"MuseScore broker did not start; inspect {runtime / 'broker.log'}"
             )
 
-    async def _request(self, action, **fields):
+    async def _request(self, action: str, **fields: object) -> dict:
         await self.ensure_broker()
         request_id = uuid.uuid4().hex
         # A new connection per request makes concurrent calls independent. Once a
@@ -147,14 +151,16 @@ class MultiMuseScoreClient(MuseScoreClient):
                 return {"error": response["error"]}
             return response["result"]
 
-    async def list_instances(self):
+    async def list_instances(self) -> dict:
+        """Include this session’s selection in the broker listing."""
         try:
             result = await self._request("list_instances")
             return {**result, "selected_instance_id": self.selected_instance}
         except Exception as exc:
             return {"error": str(exc)}
 
-    async def select_instance(self, instance_id):
+    async def select_instance(self, instance_id: str) -> dict:
+        """Bind subsequent edits to a connected instance and its document."""
         listing = await self.list_instances()
         if "error" in listing:
             return listing
@@ -174,7 +180,7 @@ class MultiMuseScoreClient(MuseScoreClient):
         self.selected_score = instance.get("scoreId")
         return {"success": True, "selected": instance}
 
-    async def for_instance(self, instance_id: str):
+    async def for_instance(self, instance_id: str) -> MultiMuseScoreClient:
         """Pin a read or export to one document without changing the editing target."""
         scoped = copy(self)
         result = await scoped.select_instance(instance_id)
@@ -182,14 +188,22 @@ class MultiMuseScoreClient(MuseScoreClient):
             raise ToolError(result["error"])
         return scoped
 
-    async def connect(self):
+    async def connect(self) -> bool:
+        """Return whether the broker is available."""
         try:
             await self.ensure_broker()
             return True
         except Exception:
             return False
 
-    async def send_command(self, action, params=None, *, instance_id=None):
+    async def send_command(
+        self,
+        action: str,
+        params: dict | None = None,
+        *,
+        instance_id: str | None = None,
+    ) -> dict:
+        """Send one command after checking the target and document identity."""
         if instance_id is not None and (
             not isinstance(instance_id, str) or not instance_id
         ):
@@ -245,5 +259,5 @@ class MultiMuseScoreClient(MuseScoreClient):
                 "error": f"Connection failed: {exc}. Outcome may be unknown; command was not retried."
             }
 
-    async def close(self):
+    async def close(self) -> None:
         """There are no persistent sockets to close; the shared broker remains available."""

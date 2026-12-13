@@ -1,14 +1,19 @@
 """Create, open, save, and export documents through the local MuseScore bridge."""
 
-from typing import Annotated, Optional
+from typing import Annotated, Callable, Optional
 
+from fastmcp import FastMCP
+
+from ..client import MuseScoreClient
+from ..client.multi_client import MultiMuseScoreClient
 from ..files.creation import ScoreLauncher
 from ..files.saving import ScoreFiles
 
 
-def setup_file_tools(mcp, client):
+def setup_file_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
     # The old direct transport remains available to the upstream regression suite.
-    if not hasattr(client, "list_instances"):
+    """Register document lifecycle tools for multi-score clients."""
+    if not isinstance(client, MultiMuseScoreClient):
         return
     launcher = ScoreLauncher(client)
     files = ScoreFiles(client)
@@ -25,7 +30,7 @@ def setup_file_tools(mcp, client):
     ):
         return await client.send_command("getFileInfo", instance_id=instance_id)
 
-    async def launch(operation, **kwargs):
+    async def launch(operation: Callable, **kwargs: object):
         try:
             return await operation(**kwargs)
         except (ValueError, OSError, RuntimeError) as exc:

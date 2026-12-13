@@ -7,6 +7,7 @@ from fastmcp.exceptions import ToolError
 
 from ..bars import BAR_HELP, Bar, bar_numbers
 from ..client import MuseScoreClient
+from ..client.multi_client import MultiMuseScoreClient
 
 GET_SCORE_WINDOW = 16
 
@@ -39,8 +40,7 @@ def setup_connection_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
         client (MuseScoreClient): The client the tools send their commands
             through.
     """
-
-    if hasattr(client, "list_instances"):
+    if isinstance(client, MultiMuseScoreClient):
 
         @mcp.tool(
             description="List connected MuseScore instances and their open scores. Starts the local broker if necessary.",
@@ -115,7 +115,7 @@ def setup_connection_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
     ):
         target = client
         if instance_id is not None:
-            if not hasattr(client, "for_instance"):
+            if not isinstance(client, MultiMuseScoreClient):
                 raise ToolError(
                     "This transport does not support instance selection"
                 )

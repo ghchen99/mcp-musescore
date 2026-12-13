@@ -23,6 +23,7 @@ dependencies = [
     "pillow>=11",
     "pydantic>=2.12",
     "pypdfium2>=4.30",
+    "pywin32>=308; sys_platform == 'win32'",
     "websockets>=14",
 ]
 

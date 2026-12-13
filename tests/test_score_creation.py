@@ -2,10 +2,10 @@
 
 import asyncio
 import os
-from pathlib import Path
 import subprocess
-from types import SimpleNamespace
 import xml.etree.ElementTree as ET
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -34,66 +34,105 @@ def launcher(tmp_path, monkeypatch):
     executable = tmp_path / "MuseScore test.exe"
     executable.write_bytes(b"not executable")
     client = Client()
-    service = ScoreLauncher(client, executable, tmp_path / "runtime", .1, .001)
+    service = ScoreLauncher(
+        client, executable, tmp_path / "runtime", 0.1, 0.001
+    )
     launches = []
 
     def launch(arguments, **kwargs):
         launches.append((arguments, kwargs))
         path = Path(arguments[1])
-        client.instances.append({"instance_id": "instance-" + path.name,
-                                 "scoreId": "score-" + path.name, "name": path.stem})
+        client.instances.append(
+            {
+                "instance_id": "instance-" + path.name,
+                "scoreId": "score-" + path.name,
+                "name": path.stem,
+            }
+        )
 
     monkeypatch.setattr(creation.subprocess, "Popen", launch)
 
     async def fake_application_launch(path, executable):
         # Opening tests exercise discovery with a mocked process boundary.
         # The Windows independent-launch helper has its own contract tests.
-        creation.subprocess.Popen([str(executable), str(path)], stdin=subprocess.DEVNULL)
+        creation.subprocess.Popen(
+            [str(executable), str(path)], stdin=subprocess.DEVNULL
+        )
 
     monkeypatch.setattr(service, "_launch_application", fake_application_launch)
-    service.launches = launches
+    monkeypatch.setattr(service, "launches", launches, raising=False)
     return service
 
 
 def test_blank_piano_and_ensemble_xml_semantics():
-    root = _blank_score("室内乐", ["piano", "violin", "viola", "cello", "flute"], 3, "7/8", -3).getroot()
+    root = _blank_score(
+        "室内乐", ["piano", "violin", "viola", "cello", "flute"], 3, "7/8", -3
+    ).getroot()
+    assert root is not None
     assert len(root.findall("part")) == 5
     piano = root.find("part")
+    assert piano is not None
     assert piano.findtext("measure/attributes/staves") == "2"
     assert piano.findtext("measure/attributes/key/fifths") == "-3"
-    assert [(c.findtext("sign"), c.findtext("line")) for c in piano.findall("measure/attributes/clef")] == [("G", "2"), ("F", "4")]
+    assert [
+        (c.findtext("sign"), c.findtext("line"))
+        for c in piano.findall("measure/attributes/clef")
+    ] == [("G", "2"), ("F", "4")]
     for part in root.findall("part"):
         measures = part.findall("measure")
         assert len(measures) == 3
         for measure in measures:
             notes = measure.findall("note")
             assert len(notes) == (2 if part is piano else 1)
-            assert all(n.find("rest").get("measure") == "yes" for n in notes)
+            assert all(
+                (rest := n.find("rest")) is not None
+                and rest.get("measure") == "yes"
+                for n in notes
+            )
             assert all(n.findtext("duration") == "28" for n in notes)
             if part is piano:
                 assert measure.findtext("backup/duration") == "28"
                 assert [n.findtext("staff") for n in notes] == ["1", "2"]
-    assert root.findall("part")[2].findtext("measure/attributes/clef/sign") == "C"
+    assert (
+        root.findall("part")[2].findtext("measure/attributes/clef/sign") == "C"
+    )
     assert root.findtext("movement-title") == "室内乐"
 
 
 def test_unicode_title_is_escaped_and_cannot_inject_xml():
     title = '测试 <part id="evil"> & </work-title> 🎵'
-    xml = ET.tostring(_blank_score(title, None, 1, "1/32", 7).getroot(), encoding="utf-8")
+    element = _blank_score(title, None, 1, "1/32", 7).getroot()
+    assert element is not None
+    xml = ET.tostring(element, encoding="utf-8")
     root = ET.fromstring(xml)
     assert root.findtext("work/work-title") == title
     assert len(root.findall("part")) == 1
     assert root.findtext("part/measure/note/duration") == "1"
 
 
-@pytest.mark.parametrize("kwargs", [
-    {"title": ""}, {"title": "bad\x00title"}, {"title": "x" * 513},
-    {"measures": 0}, {"measures": 1001}, {"measures": True}, {"measures": 1.5},
-    {"instruments": []}, {"instruments": ["piano"] * 17}, {"instruments": "piano"},
-    {"instruments": ["trumpet"]}, {"instruments": [None]},
-    {"time_signature": "0/4"}, {"time_signature": "33/4"}, {"time_signature": "4/3"},
-    {"time_signature": "4/4;anything"}, {"key_signature": 8}, {"key_signature": False},
-])
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"title": ""},
+        {"title": "bad\x00title"},
+        {"title": "x" * 513},
+        {"measures": 0},
+        {"measures": 1001},
+        {"measures": True},
+        {"measures": 1.5},
+        {"instruments": []},
+        {"instruments": ["piano"] * 17},
+        {"instruments": "piano"},
+        {"instruments": ["trumpet"]},
+        {"instruments": [None]},
+        {"time_signature": "0/4"},
+        {"time_signature": "33/4"},
+        {"time_signature": "4/3"},
+        {"time_signature": "4/4;anything"},
+        {"key_signature": 8},
+        {"key_signature": False},
+    ],
+)
 def test_invalid_creation_does_not_generate_or_launch(launcher, kwargs):
     with pytest.raises(ValueError):
         asyncio.run(launcher.create_score(**kwargs))
@@ -101,7 +140,9 @@ def test_invalid_creation_does_not_generate_or_launch(launcher, kwargs):
     assert not launcher.runtime.exists()
 
 
-def test_create_native_score_then_confirm_connection_without_selecting(launcher, monkeypatch):
+def test_create_native_score_then_confirm_connection_without_selecting(
+    launcher, monkeypatch
+):
     converted = []
 
     async def convert(source, destination, executable):
@@ -124,7 +165,9 @@ def test_create_native_score_then_confirm_connection_without_selecting(launcher,
     assert options["stdin"] == subprocess.DEVNULL
 
 
-def test_conversion_failure_retains_source_and_does_not_open_window(launcher, monkeypatch):
+def test_conversion_failure_retains_source_and_does_not_open_window(
+    launcher, monkeypatch
+):
     async def convert(source, destination, executable):
         assert source.is_file()
         raise RuntimeError("conversion failed")
@@ -137,7 +180,9 @@ def test_conversion_failure_retains_source_and_does_not_open_window(launcher, mo
 
 
 @pytest.mark.parametrize("returncode,output", [(1, b""), (0, None), (0, b"")])
-def test_converter_checks_exit_and_nonempty_output(launcher, monkeypatch, tmp_path, returncode, output):
+def test_converter_checks_exit_and_nonempty_output(
+    launcher, monkeypatch, tmp_path, returncode, output
+):
     source, destination = tmp_path / "source.musicxml", tmp_path / "native.mscz"
     source.write_text("<score-partwise/>", encoding="utf-8")
     calls = []
@@ -154,13 +199,19 @@ def test_converter_checks_exit_and_nonempty_output(launcher, monkeypatch, tmp_pa
 
     monkeypatch.setattr(creation.asyncio, "create_subprocess_exec", create)
     with pytest.raises(RuntimeError, match="conversion failed"):
-        asyncio.run(launcher._convert_native(source, destination, launcher.executable))
-    assert calls == [(str(launcher.executable), "-o", str(destination), str(source))]
+        asyncio.run(
+            launcher._convert_native(source, destination, launcher.executable)
+        )
+    assert calls == [
+        (str(launcher.executable), "-o", str(destination), str(source))
+    ]
     assert source.with_suffix(".conversion.log").is_file()
     assert not launcher.launches
 
 
-def test_converter_timeout_kills_only_its_process_and_never_retries(launcher, monkeypatch, tmp_path):
+def test_converter_timeout_kills_only_its_process_and_never_retries(
+    launcher, monkeypatch, tmp_path
+):
     source = tmp_path / "source.musicxml"
     source.write_text("<score-partwise/>", encoding="utf-8")
     calls, kills = [], []
@@ -183,12 +234,19 @@ def test_converter_timeout_kills_only_its_process_and_never_retries(launcher, mo
     monkeypatch.setattr(creation.asyncio, "create_subprocess_exec", create)
     monkeypatch.setattr(creation.asyncio, "wait_for", timeout)
     with pytest.raises(RuntimeError, match="not retried"):
-        asyncio.run(launcher._convert_native(source, source.with_suffix(".mscz"), launcher.executable))
+        asyncio.run(
+            launcher._convert_native(
+                source, source.with_suffix(".mscz"), launcher.executable
+            )
+        )
     assert len(calls) == 1 and kills == [True]
     assert source.is_file()
 
 
-@pytest.mark.parametrize("name", ["relative.mscz", "missing.mscz", "unsupported.exe", "directory.mscz"])
+@pytest.mark.parametrize(
+    "name",
+    ["relative.mscz", "missing.mscz", "unsupported.exe", "directory.mscz"],
+)
 def test_bad_open_paths_do_not_launch(launcher, tmp_path, name):
     path = tmp_path / name
     if name == "unsupported.exe":
@@ -205,21 +263,28 @@ def test_bad_open_paths_do_not_launch(launcher, tmp_path, name):
 def test_existing_same_name_never_associates_new_launch(launcher, tmp_path):
     path = tmp_path / "same.mscz"
     path.write_bytes(b"score")
-    launcher.client.instances.append({"instance_id": "preexisting", "scoreId": "old", "name": "same"})
+    launcher.client.instances.append(
+        {"instance_id": "preexisting", "scoreId": "old", "name": "same"}
+    )
     result = asyncio.run(launcher.open_score(path))
     assert not result["ready"] and result["instance_id"] is None
     assert "more than one" in result["message"]
     assert len(launcher.launches) == 1
 
 
-def test_ambiguous_new_instances_never_choose_a_target(launcher, monkeypatch, tmp_path):
+def test_ambiguous_new_instances_never_choose_a_target(
+    launcher, monkeypatch, tmp_path
+):
     path = tmp_path / "same.mscz"
     path.write_bytes(b"score")
 
     def launch(*args, **kwargs):
-        launcher.client.instances.extend([
-            {"instance_id": "one", "scoreId": "one-score", "name": "same"},
-            {"instance_id": "two", "scoreId": "two-score", "name": "same"}])
+        launcher.client.instances.extend(
+            [
+                {"instance_id": "one", "scoreId": "one-score", "name": "same"},
+                {"instance_id": "two", "scoreId": "two-score", "name": "same"},
+            ]
+        )
 
     monkeypatch.setattr(creation.subprocess, "Popen", launch)
     result = asyncio.run(launcher.open_score(path))
@@ -227,17 +292,24 @@ def test_ambiguous_new_instances_never_choose_a_target(launcher, monkeypatch, tm
     assert "more than one" in result["message"]
 
 
-def test_parallel_distinct_names_are_associated_without_selection(launcher, tmp_path):
+def test_parallel_distinct_names_are_associated_without_selection(
+    launcher, tmp_path
+):
     paths = [tmp_path / "one.mscz", tmp_path / "two.mscz"]
     for path in paths:
         path.write_bytes(b"score")
 
     async def check():
-        return await asyncio.gather(*(launcher.open_score(path) for path in paths))
+        return await asyncio.gather(
+            *(launcher.open_score(path) for path in paths)
+        )
 
     results = asyncio.run(check())
     assert all(r["ready"] for r in results)
-    assert [r["instance_id"] for r in results] == ["instance-one.mscz", "instance-two.mscz"]
+    assert [r["instance_id"] for r in results] == [
+        "instance-one.mscz",
+        "instance-two.mscz",
+    ]
     assert launcher.client.selected_instance == "user-editing"
 
 
@@ -248,14 +320,18 @@ def test_parallel_same_names_are_flagged_ambiguous(launcher, tmp_path):
         path.write_bytes(b"score")
 
     async def check():
-        return await asyncio.gather(*(launcher.open_score(path) for path in paths))
+        return await asyncio.gather(
+            *(launcher.open_score(path) for path in paths)
+        )
 
     results = asyncio.run(check())
     assert all(not r["ready"] and r["instance_id"] is None for r in results)
     assert all("more than one" in r["message"] for r in results)
 
 
-def test_discovery_failure_before_launch_does_not_launch(launcher, monkeypatch, tmp_path):
+def test_discovery_failure_before_launch_does_not_launch(
+    launcher, monkeypatch, tmp_path
+):
     path = tmp_path / "valid.mscz"
     path.write_bytes(b"score")
 
@@ -268,12 +344,16 @@ def test_discovery_failure_before_launch_does_not_launch(launcher, monkeypatch, 
     assert not launcher.launches
 
 
-def test_no_connection_reports_launched_without_relaunch(launcher, monkeypatch, tmp_path):
+def test_no_connection_reports_launched_without_relaunch(
+    launcher, monkeypatch, tmp_path
+):
     path = tmp_path / "valid.mscz"
     path.write_bytes(b"score")
-    launcher.connect_timeout = .004
+    launcher.connect_timeout = 0.004
     calls = []
-    monkeypatch.setattr(creation.subprocess, "Popen", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(
+        creation.subprocess, "Popen", lambda *args, **kwargs: calls.append(args)
+    )
     result = asyncio.run(launcher.open_score(path))
     assert result["status"] == "launched" and not result["ready"]
     assert "not confirmed" in result["message"]
@@ -281,53 +361,96 @@ def test_no_connection_reports_launched_without_relaunch(launcher, monkeypatch, 
     assert len(calls) == 1
 
 
-def test_existing_normalized_absolute_path_is_reused_without_launch(launcher, tmp_path):
+def test_existing_normalized_absolute_path_is_reused_without_launch(
+    launcher, tmp_path
+):
     path = tmp_path / "existing.mscz"
     path.write_bytes(b"score")
     alternate_path = str(tmp_path / "subdir" / ".." / "existing.mscz")
-    launcher.client.instances.extend([
-        {"instance_id": "existing", "scoreId": "the-score", "name": "unrelated display title", "path": alternate_path},
-        {"instance_id": "legacy", "scoreId": "legacy-score", "name": path.stem, "path": None},
-    ])
+    launcher.client.instances.extend(
+        [
+            {
+                "instance_id": "existing",
+                "scoreId": "the-score",
+                "name": "unrelated display title",
+                "path": alternate_path,
+            },
+            {
+                "instance_id": "legacy",
+                "scoreId": "legacy-score",
+                "name": path.stem,
+                "path": None,
+            },
+        ]
+    )
     result = asyncio.run(launcher.open_score(path))
     assert result["ready"] and result["status"] == "already_open"
-    assert result["instance_id"] == "existing" and result["score_id"] == "the-score"
+    assert (
+        result["instance_id"] == "existing"
+        and result["score_id"] == "the-score"
+    )
     assert not launcher.launches
     assert launcher.client.selected_instance == "user-editing"
 
 
-def test_same_basename_at_different_known_path_does_not_block_new_connection(launcher, tmp_path):
+def test_same_basename_at_different_known_path_does_not_block_new_connection(
+    launcher, tmp_path
+):
     path = tmp_path / "same.mscz"
     path.write_bytes(b"score")
-    launcher.client.instances.append({"instance_id": "other", "scoreId": "other-score", "name": path.stem,
-                                      "path": str(tmp_path / "elsewhere" / path.name)})
+    launcher.client.instances.append(
+        {
+            "instance_id": "other",
+            "scoreId": "other-score",
+            "name": path.stem,
+            "path": str(tmp_path / "elsewhere" / path.name),
+        }
+    )
     result = asyncio.run(launcher.open_score(path))
     assert result["ready"] and result["instance_id"] == "instance-same.mscz"
     assert len(launcher.launches) == 1
 
 
-def test_new_exact_path_takes_priority_over_preexisting_unknown_name(launcher, monkeypatch, tmp_path):
+def test_new_exact_path_takes_priority_over_preexisting_unknown_name(
+    launcher, monkeypatch, tmp_path
+):
     path = tmp_path / "same.mscz"
     path.write_bytes(b"score")
-    launcher.client.instances.append({"instance_id": "legacy", "scoreId": "legacy-score", "name": path.stem})
+    launcher.client.instances.append(
+        {"instance_id": "legacy", "scoreId": "legacy-score", "name": path.stem}
+    )
 
     def launch(*args, **kwargs):
-        launcher.client.instances.append({"instance_id": "exact", "scoreId": "exact-score", "name": path.stem,
-                                          "path": str(path)})
+        launcher.client.instances.append(
+            {
+                "instance_id": "exact",
+                "scoreId": "exact-score",
+                "name": path.stem,
+                "path": str(path),
+            }
+        )
 
     monkeypatch.setattr(creation.subprocess, "Popen", launch)
     result = asyncio.run(launcher.open_score(path))
     assert result["ready"] and result["instance_id"] == "exact"
 
 
-def test_known_different_path_is_never_selected_by_matching_name(launcher, monkeypatch, tmp_path):
+def test_known_different_path_is_never_selected_by_matching_name(
+    launcher, monkeypatch, tmp_path
+):
     path = tmp_path / "same.mscz"
     path.write_bytes(b"score")
-    launcher.connect_timeout = .005
+    launcher.connect_timeout = 0.005
 
     def launch(*args, **kwargs):
-        launcher.client.instances.append({"instance_id": "wrong", "scoreId": "wrong-score", "name": path.stem,
-                                          "path": str(tmp_path / "other" / path.name)})
+        launcher.client.instances.append(
+            {
+                "instance_id": "wrong",
+                "scoreId": "wrong-score",
+                "name": path.stem,
+                "path": str(tmp_path / "other" / path.name),
+            }
+        )
 
     monkeypatch.setattr(creation.subprocess, "Popen", launch)
     result = asyncio.run(launcher.open_score(path))
@@ -335,7 +458,9 @@ def test_known_different_path_is_never_selected_by_matching_name(launcher, monke
     assert "not confirmed" in result["message"]
 
 
-def test_parallel_same_basename_with_distinct_absolute_paths_is_unambiguous(launcher, monkeypatch, tmp_path):
+def test_parallel_same_basename_with_distinct_absolute_paths_is_unambiguous(
+    launcher, monkeypatch, tmp_path
+):
     paths = [tmp_path / "one" / "same.mscz", tmp_path / "two" / "same.mscz"]
     for path in paths:
         path.parent.mkdir()
@@ -343,13 +468,21 @@ def test_parallel_same_basename_with_distinct_absolute_paths_is_unambiguous(laun
 
     def launch(arguments, **kwargs):
         path = Path(arguments[1])
-        launcher.client.instances.append({"instance_id": path.parent.name, "scoreId": "score-" + path.parent.name,
-                                          "name": path.stem, "path": str(path)})
+        launcher.client.instances.append(
+            {
+                "instance_id": path.parent.name,
+                "scoreId": "score-" + path.parent.name,
+                "name": path.stem,
+                "path": str(path),
+            }
+        )
 
     monkeypatch.setattr(creation.subprocess, "Popen", launch)
 
     async def check():
-        return await asyncio.gather(*(launcher.open_score(path) for path in paths))
+        return await asyncio.gather(
+            *(launcher.open_score(path) for path in paths)
+        )
 
     results = asyncio.run(check())
     assert all(result["ready"] for result in results)
@@ -357,13 +490,27 @@ def test_parallel_same_basename_with_distinct_absolute_paths_is_unambiguous(laun
     assert launcher.client.selected_instance == "user-editing"
 
 
-def test_duplicate_existing_exact_paths_do_not_choose_or_launch(launcher, tmp_path):
+def test_duplicate_existing_exact_paths_do_not_choose_or_launch(
+    launcher, tmp_path
+):
     path = tmp_path / "duplicate.mscz"
     path.write_bytes(b"score")
-    launcher.client.instances.extend([
-        {"instance_id": "one", "scoreId": "one-score", "name": path.stem, "path": str(path)},
-        {"instance_id": "two", "scoreId": "two-score", "name": path.stem, "path": str(path)},
-    ])
+    launcher.client.instances.extend(
+        [
+            {
+                "instance_id": "one",
+                "scoreId": "one-score",
+                "name": path.stem,
+                "path": str(path),
+            },
+            {
+                "instance_id": "two",
+                "scoreId": "two-score",
+                "name": path.stem,
+                "path": str(path),
+            },
+        ]
+    )
     result = asyncio.run(launcher.open_score(path))
     assert not result["ready"] and result["instance_id"] is None
     assert result["status"] == "already_open"
@@ -372,13 +519,22 @@ def test_duplicate_existing_exact_paths_do_not_choose_or_launch(launcher, tmp_pa
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows standard install fallback")
 @pytest.mark.parametrize("system_drive", [None, "D:"])
-def test_executable_discovery_with_sanitized_stdio_environment(launcher, monkeypatch, system_drive):
+def test_executable_discovery_with_sanitized_stdio_environment(
+    launcher, monkeypatch, system_drive
+):
     launcher.executable = None
-    for variable in ("MUSESCORE_EXECUTABLE", "ProgramFiles", "ProgramFiles(x86)", "SystemDrive"):
+    for variable in (
+        "MUSESCORE_EXECUTABLE",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "SystemDrive",
+    ):
         monkeypatch.delenv(variable, raising=False)
     if system_drive:
         monkeypatch.setenv("SystemDrive", system_drive)
-    expected = Path((system_drive or "C:") + "/Program Files/MuseScore 4/bin/MuseScore4.exe")
+    expected = Path(
+        (system_drive or "C:") + "/Program Files/MuseScore 4/bin/MuseScore4.exe"
+    )
     monkeypatch.setattr(Path, "is_file", lambda path: path == expected)
     monkeypatch.setattr(creation.shutil, "which", lambda command: None)
     assert launcher._find_executable() == expected
@@ -391,7 +547,9 @@ def test_explicit_executable_environment_takes_priority(launcher, monkeypatch):
     assert launcher._find_executable() == expected
 
 
-def test_create_at_explicit_unicode_path_publishes_native_file(launcher, monkeypatch, tmp_path):
+def test_create_at_explicit_unicode_path_publishes_native_file(
+    launcher, monkeypatch, tmp_path
+):
     destination = tmp_path / "新乐谱 🎵.mscz"
     native_bytes = b"complete native score"
     conversions = []
@@ -404,7 +562,11 @@ def test_create_at_explicit_unicode_path_publishes_native_file(launcher, monkeyp
         staged.write_bytes(native_bytes)
 
     monkeypatch.setattr(launcher, "_convert_native", convert)
-    result = asyncio.run(launcher.create_score("二重奏", instruments=["violin", "cello"], path=destination))
+    result = asyncio.run(
+        launcher.create_score(
+            "二重奏", instruments=["violin", "cello"], path=destination
+        )
+    )
     assert result["ready"] and result["created"]
     assert Path(result["path"]) == destination
     assert destination.read_bytes() == native_bytes
@@ -413,8 +575,19 @@ def test_create_at_explicit_unicode_path_publishes_native_file(launcher, monkeyp
     assert launcher.launches[0][0][1] == str(destination)
 
 
-@pytest.mark.parametrize("kind", ["relative", "wrong_extension", "missing_parent", "existing_file", "existing_directory"])
-def test_invalid_creation_destination_causes_no_mutation(launcher, tmp_path, kind):
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "relative",
+        "wrong_extension",
+        "missing_parent",
+        "existing_file",
+        "existing_directory",
+    ],
+)
+def test_invalid_creation_destination_causes_no_mutation(
+    launcher, tmp_path, kind
+):
     destination = tmp_path / "score.mscz"
     if kind == "relative":
         destination = Path("relative.mscz")
@@ -435,7 +608,9 @@ def test_invalid_creation_destination_causes_no_mutation(launcher, tmp_path, kin
         assert destination.read_bytes() == b"user's existing score"
 
 
-def test_destination_created_during_conversion_is_never_overwritten(launcher, monkeypatch, tmp_path):
+def test_destination_created_during_conversion_is_never_overwritten(
+    launcher, monkeypatch, tmp_path
+):
     destination = tmp_path / "raced.mscz"
     actual_link = creation.os.link
 
@@ -456,12 +631,16 @@ def test_destination_created_during_conversion_is_never_overwritten(launcher, mo
     assert len(list(launcher.runtime.glob("generated/*.musicxml"))) == 1
 
 
-def test_failed_explicit_conversion_cleans_staging_and_keeps_diagnostics(launcher, monkeypatch, tmp_path):
+def test_failed_explicit_conversion_cleans_staging_and_keeps_diagnostics(
+    launcher, monkeypatch, tmp_path
+):
     destination = tmp_path / "failed.mscz"
 
     async def convert(source, staged, executable):
         staged.write_bytes(b"partial output")
-        source.with_suffix(".conversion.log").write_text("conversion diagnostic", encoding="utf-8")
+        source.with_suffix(".conversion.log").write_text(
+            "conversion diagnostic", encoding="utf-8"
+        )
         raise RuntimeError("conversion failed")
 
     monkeypatch.setattr(launcher, "_convert_native", convert)
@@ -474,45 +653,73 @@ def test_failed_explicit_conversion_cleans_staging_and_keeps_diagnostics(launche
     assert len(list(launcher.runtime.glob("generated/*.conversion.log"))) == 1
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows independent document launch")
+@pytest.mark.skipif(
+    os.name != "nt", reason="Windows independent document launch"
+)
 @pytest.mark.parametrize("return_code", [0, 2])
-def test_windows_launch_uses_local_wmi_without_shell_or_killable_fallback(launcher, monkeypatch, tmp_path, return_code):
+def test_windows_launch_uses_local_wmi_without_shell_or_killable_fallback(
+    launcher, monkeypatch, tmp_path, return_code
+):
     import pythoncom
     import win32com.client
 
     lifecycle, calls = [], []
     startup, parameters = SimpleNamespace(), SimpleNamespace()
     process_class = SimpleNamespace(
-        Methods_=lambda name: SimpleNamespace(InParameters=SimpleNamespace(SpawnInstance_=lambda: parameters)),
-        ExecMethod_=lambda name, args: calls.append((name, args)) or SimpleNamespace(ReturnValue=return_code, ProcessId=12345),
+        Methods_=lambda name: SimpleNamespace(
+            InParameters=SimpleNamespace(SpawnInstance_=lambda: parameters)
+        ),
+        ExecMethod_=lambda name, args: (
+            calls.append((name, args))
+            or SimpleNamespace(ReturnValue=return_code, ProcessId=12345)
+        ),
     )
-    service = SimpleNamespace(Get=lambda name: SimpleNamespace(SpawnInstance_=lambda: startup)
-                              if name == "Win32_ProcessStartup" else process_class)
+    service = SimpleNamespace(
+        Get=lambda name: (
+            SimpleNamespace(SpawnInstance_=lambda: startup)
+            if name == "Win32_ProcessStartup"
+            else process_class
+        )
+    )
 
     def get_object(moniker):
-        assert moniker == r"winmgmts:{impersonationLevel=impersonate}!\\.\root\cimv2"
+        assert (
+            moniker
+            == r"winmgmts:{impersonationLevel=impersonate}!\\.\root\cimv2"
+        )
         return service
 
     monkeypatch.setattr(win32com.client, "GetObject", get_object)
-    monkeypatch.setattr(pythoncom, "CoInitialize", lambda: lifecycle.append("init"))
-    monkeypatch.setattr(pythoncom, "CoUninitialize", lambda: lifecycle.append("uninit"))
+    monkeypatch.setattr(
+        pythoncom, "CoInitialize", lambda: lifecycle.append("init")
+    )
+    monkeypatch.setattr(
+        pythoncom, "CoUninitialize", lambda: lifecycle.append("uninit")
+    )
     path = tmp_path / "乐谱 & title.mscz"
     if return_code:
         with pytest.raises(RuntimeError, match="WMI code 2"):
             creation._launch_windows_application(launcher.executable, path)
     else:
-        assert creation._launch_windows_application(launcher.executable, path) == 12345
+        assert (
+            creation._launch_windows_application(launcher.executable, path)
+            == 12345
+        )
     assert lifecycle == ["init", "uninit"]
     assert startup.CreateFlags == subprocess.CREATE_BREAKAWAY_FROM_JOB
     assert startup.ShowWindow == 1
-    assert parameters.CommandLine == subprocess.list2cmdline([str(launcher.executable), str(path)])
+    assert parameters.CommandLine == subprocess.list2cmdline(
+        [str(launcher.executable), str(path)]
+    )
     assert parameters.CurrentDirectory == str(tmp_path)
     assert parameters.ProcessStartupInformation is startup
     assert calls == [("Create", parameters)]
     assert not launcher.launches
 
 
-def test_created_file_path_is_returned_when_document_launch_fails(launcher, monkeypatch):
+def test_created_file_path_is_returned_when_document_launch_fails(
+    launcher, monkeypatch
+):
     async def convert(source, native, executable):
         native.write_bytes(b"complete native score")
 

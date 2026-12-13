@@ -12,6 +12,7 @@ Push-Location $repoDir
 try {
   & $pythonBin -m compileall -q server.py src
   & $pythonBin -c "import server; print('MCP server import OK')"
-  & $pythonBin (Join-Path $scriptDir "probe-musescore-bridge.py")
+  & $pythonBin -X utf8 (Join-Path $scriptDir "probe-musescore-bridge.py")
+  if ($LASTEXITCODE -ne 0) { throw "MuseScore broker check failed" }
 }
 finally { Pop-Location }

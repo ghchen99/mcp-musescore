@@ -5,6 +5,8 @@ import sys
 
 from fastmcp import FastMCP
 
+from src.client import MuseScoreClient
+
 # Import modular components
 from src.client.multi_client import MultiMuseScoreClient
 from src.tools import (
@@ -41,7 +43,7 @@ logging.basicConfig(
 logger = logging.getLogger("MuseScoreMCP")
 
 
-def create_server(client) -> FastMCP:
+def create_server(client: MuseScoreClient) -> FastMCP:
     """Register the tool catalog for a broker or a standalone test client."""
     mcp = FastMCP(
         "MuseScore Assistant",

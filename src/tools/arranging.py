@@ -294,10 +294,12 @@ def setup_arranging_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
             raise ToolError(f"The folder {target.parent} does not exist")
         # Keep the upstream destination checks for every format. The broker
         # can additionally verify document identity and stage single-file exports.
-        source = client
         if isinstance(client, MultiMuseScoreClient):
-            if instance_id is not None:
-                source = await client.for_instance(instance_id)
+            source = (
+                client
+                if instance_id is None
+                else await client.for_instance(instance_id)
+            )
             if target.suffix.lower() in STAGED_FORMATS:
                 result = await ScoreFiles(source).export_score(
                     str(target), overwrite=overwrite
@@ -305,10 +307,12 @@ def setup_arranging_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
                 if "error" in result:
                     raise ToolError(result["error"])
                 return {**result, "files": [str(target)]}
-        elif instance_id is not None:
-            raise ToolError(
-                "This transport does not support instance selection"
-            )
+        else:
+            if instance_id is not None:
+                raise ToolError(
+                    "This transport does not support instance selection"
+                )
+            source = client
         result = await source.request("exportScore", {"path": str(target)})
         # PNG and SVG are written one file per page (name-1.png, ...)
         written = sorted(

@@ -143,7 +143,9 @@ python-multipart==0.0.33
     #   fastmcp-slim
     #   mcp
 pywin32==312 ; sys_platform == 'win32'
-    # via mcp
+    # via
+    #   mcp
+    #   mcp-musescore
 pyyaml==6.0.3
     # via
     #   fastmcp-slim
