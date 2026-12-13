@@ -13,15 +13,21 @@ from src.tools import (
     setup_expression_tools,
     setup_file_tools,
     setup_formatting_tools,
+    setup_let_ring_tools,
     setup_navigation_tools,
+    setup_notation_revision_tools,
     setup_notes_measures_tools,
     setup_ornament_tools,
+    setup_pedal_tools,
+    setup_relocation_tools,
     setup_render_tools,
     setup_score_file_tools,
     setup_sequence_tools,
     setup_staff_instruments_tools,
+    setup_staff_text_tools,
     setup_structure_tools,
     setup_style_tools,
+    setup_tablature_tools,
     setup_time_tempo_tools,
     setup_voice_tools,
 )
@@ -52,6 +58,11 @@ def create_server(client) -> FastMCP:
             "staff indices starting at 0, and measure numbers starting at 1. "
             "There are four fixed voice slots per staff; create activates an empty slot, clear removes its contents. "
             "Voice writes replace content in that voice at the explicit position and do not save. "
+            "Notation revision tools use ZERO-BASED voices 0–3 and staff indices. Read notation events "
+            "before applying a complete plan; preserve the returned score identity and fingerprint. "
+            "These tools merge or move tied notes natively, validate sound conservation, and do not save. "
+            "Optional releaseEdits explicitly authorize individual old-to-new note-end corrections only. "
+            "apply_pedal_plan adds explicit native sustain-pedal intervals without changing notes."
         ),
     )
     setup_connection_tools(mcp, client)
@@ -70,6 +81,12 @@ def create_server(client) -> FastMCP:
     setup_render_tools(mcp, client)
     setup_file_tools(mcp, client)
     setup_voice_tools(mcp, client)
+    setup_notation_revision_tools(mcp, client)
+    setup_pedal_tools(mcp, client)
+    setup_let_ring_tools(mcp, client)
+    setup_staff_text_tools(mcp, client)
+    setup_tablature_tools(mcp, client)
+    setup_relocation_tools(mcp, client)
     return mcp
 
 

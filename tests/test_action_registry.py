@@ -16,6 +16,16 @@ PLUGIN = (ROOT / "musescore-mcp-websocket.qml").read_text(encoding="utf-8")
 
 MOCK_GAPS = {
     # Local broker commands are covered by the QML and broker tests.
+    "read_notation_events",
+    "read_tablature_state",
+    "apply_tablature_plan",
+    "apply_attack_relocation_plan",
+    "apply_notation_plan",
+    "arrange_notation_parts",
+    "finish_notation_layout",
+    "apply_pedal_plan",
+    "apply_staff_text_plan",
+    "apply_let_ring_plan",
     "getFileInfo",
     "saveCurrentScore",
     "writeScoreFile",

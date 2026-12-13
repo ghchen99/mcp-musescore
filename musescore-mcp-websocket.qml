@@ -362,6 +362,17 @@ MuseScore {
         console.log("Processing command: " + command.action);
         
         switch(command.action) {
+            case "read_notation_events": return readNotationEvents(command.params);
+            case "read_tablature_state": return readTablatureState(command.params);
+            case "apply_tablature_plan": return applyTablaturePlan(command.params);
+            case "apply_attack_relocation_plan": return applyAttackRelocationPlan(command.params);
+            case "apply_notation_plan": return applyNotationPlan(command.params);
+            case "arrange_notation_parts": return arrangeNotationParts(command.params);
+            case "finish_notation_layout": return finishNotationLayout(command.params);
+            case "apply_pedal_plan": return applyPedalPlan(command.params);
+            case "apply_staff_text_plan": return applyStaffTextPlan(command.params);
+            case "apply_let_ring_plan": return applyLetRingPlan(command.params);
+
             // File operations run outside score edit/undo transactions.
             case "getFileInfo":             return getFileInfo();
             case "saveCurrentScore":        return saveCurrentScore(command.params);
@@ -4847,6 +4858,1506 @@ MuseScore {
                     firstMeasure: range.firstMeasure, lastMeasure: range.lastMeasure, message: "Voices exchanged over complete measures"};
         });
     }
+
+    // BEGIN PRESENT NOTATION REVISION
+    // Structured, full-score notation rewrites. All voice indexes here are 0..3.
+    // processCommand cases: read_notation_events -> readNotationEvents(params),
+    // apply_notation_plan -> applyNotationPlan(params),
+    // arrange_notation_parts -> arrangeNotationParts(params).
+    function revisionMeasures() {
+        var result = [];
+        for (var m = curScore.firstMeasure, index = 1; m; m = m.nextMeasure, index++) {
+            result.push({measure: index, startTick: m.tick.ticks,
+                         endTick: m.tick.ticks + m.ticks.ticks, nativeMeasure: m});
+        }
+        if (!result.length || result.length !== curScore.nmeasures) throw new Error("Cannot enumerate full score measures");
+        return result;
+    }
+
+    function revisionSources(sources) {
+        var result = [], seen = {};
+        if (sources === undefined) {
+            for (var s = 0; s < curScore.nstaves; s++) for (var v = 0; v < 4; v++) result.push({staff: s, voice: v});
+            return result;
+        }
+        if (!Array.isArray(sources) || !sources.length) throw new Error("sources must be a nonempty array");
+        for (var i = 0; i < sources.length; i++) {
+            var staff = voiceInteger(sources[i].staff, 0, curScore.nstaves - 1, "source.staff");
+            var voice = voiceInteger(sources[i].voice, 0, 3, "source.voice");
+            var key = staff * 4 + voice;
+            if (seen[key]) throw new Error("Duplicate source track");
+            seen[key] = true;
+            result.push({staff: staff, voice: voice});
+        }
+        result.sort(function(a, b) { return a.staff * 4 + a.voice - b.staff * 4 - b.voice; });
+        return result;
+    }
+
+    function revisionNote(note) {
+        return {pitch: note.pitch, tpc1: note.tpc1, tpc2: note.tpc2,
+                userVelocity: note.userVelocity, veloType: note.veloType,
+                tieBack: !!note.tieBack, tieForward: !!note.tieForward,
+                tieBackTick: note.tieBack && note.tieBack.startNote ? note.tieBack.startNote.parent.parent.tick : null,
+                tieForwardTick: note.tieForward && note.tieForward.endNote ? note.tieForward.endNote.parent.parent.tick : null,
+                tieBackTrack: note.tieBack && note.tieBack.startNote ? note.tieBack.startNote.track : null,
+                tieForwardTrack: note.tieForward && note.tieForward.endNote ? note.tieForward.endNote.track : null};
+    }
+
+    function revisionTracks(sources, measures, rejectUnsupported) {
+        var tracks = [];
+        for (var i = 0; i < sources.length; i++) {
+            var source = sources[i], track = source.staff * 4 + source.voice, events = [];
+            for (var mi = 0; mi < measures.length; mi++) {
+                var measure = measures[mi];
+                for (var segment = measure.nativeMeasure.firstSegment; segment && segment.tick < measure.endTick; segment = segment.next) {
+                    var el = segment.elementAt(track);
+                    if (!el || (el.name !== "Chord" && el.name !== "Rest")) continue;
+                    var unsupported = [];
+                    if (el.tuplet) unsupported.push("tuplet");
+                    if (el.lyrics && el.lyrics.length) unsupported.push("lyrics");
+                    if (el.elements && el.elements.length) unsupported.push("chord/rest attachments");
+                    if (el.staffMove) unsupported.push("cross-staff notation");
+                    var notes = [];
+                    if (el.name === "Chord") {
+                        if (el.graceNotes && el.graceNotes.length) unsupported.push("grace notes");
+                        if (el.articulations && el.articulations.length) unsupported.push("articulations");
+                        if (el.arpeggio) unsupported.push("arpeggio");
+                        if (el.tremoloSingleChord || el.tremoloTwoChord) unsupported.push("tremolo");
+                        for (var ni = 0; ni < el.notes.length; ni++) {
+                            var n = el.notes[ni];
+                            if (n.elements && n.elements.length) unsupported.push("note attachments");
+                            if (n.tuning && n.tuning !== 0) unsupported.push("microtonal tuning");
+                            var attached = [n.spannerForward, n.spannerBack];
+                            for (var a = 0; a < attached.length; a++) if (attached[a]) {
+                                for (var z = 0; z < attached[a].length; z++) if (attached[a][z].name !== "Tie") unsupported.push("note spanner");
+                            }
+                            notes.push(revisionNote(n));
+                        }
+                        notes.sort(function(a, b) { return a.pitch - b.pitch; });
+                    }
+                    if (rejectUnsupported && unsupported.length) throw new Error("Unsupported " + unsupported.join(", ") + " at staff " + source.staff + ", measure " + measure.measure);
+                    events.push({tick: segment.tick, durationTicks: el.actualDuration.ticks, notes: notes,
+                                 gap: el.name === "Rest" && !!el.gap, unsupported: unsupported});
+                }
+            }
+            tracks.push({staff: source.staff, voice: source.voice, events: events});
+        }
+        return tracks;
+    }
+
+    function revisionFingerprint(value) {
+        var text = JSON.stringify(value), h = 2166136261;
+        for (var i = 0; i < text.length; i++) {
+            h ^= text.charCodeAt(i);
+            h = (h + (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) >>> 0;
+        }
+        return "fnv1a32:" + h.toString(16) + ":" + text.length;
+    }
+
+    function revisionParts() {
+        var result = [];
+        for (var p = 0; p < curScore.parts.length; p++) {
+            var part = curScore.parts[p];
+            result.push({partIndex: p, startStaff: part.startTrack / 4, endStaff: part.endTrack / 4,
+                         instrumentId: part.instrumentId, longName: part.longName, shortName: part.shortName, partName: part.partName});
+        }
+        return result;
+    }
+
+    function readNotationEvents(params) {
+        try {
+            if (!curScore) throw new Error("No score open");
+            params = params || {};
+            var sources = revisionSources(params.sources), measures = revisionMeasures();
+            var tracks = revisionTracks(sources, measures, false);
+            return {success: true, scoreId: BridgeState.observeScore(curScore), nstaves: curScore.nstaves,
+                    nmeasures: curScore.nmeasures, endTick: measures[measures.length - 1].endTick,
+                    ticksPerQuarter: division, sources: sources, tracks: tracks, parts: revisionParts(),
+                    capabilities: {readNotationEvents: true, applyNotationPlan: true,
+                                   arrangeNotationParts: typeof curScore.moveParts === "function",
+                                   instrumentNames: typeof curScore.setInstrumentName === "function"},
+                    measures: measures.map(function(m) { return {measure: m.measure, startTick: m.startTick, endTick: m.endTick}; }),
+                    sourceFingerprint: revisionFingerprint(tracks)};
+        } catch (e) { return {error: e.toString()}; }
+    }
+
+    function revisionExpected(expected, measures) {
+        if (!expected || expected.scoreId !== BridgeState.observeScore(curScore)) throw new Error("Score identity changed; read and plan again");
+        if (expected.nstaves !== curScore.nstaves || expected.nmeasures !== curScore.nmeasures) throw new Error("Score structure changed; read and plan again");
+        if (expected.endTick !== undefined && expected.endTick !== measures[measures.length - 1].endTick) throw new Error("Score duration changed");
+    }
+
+    function revisionNativeNote(staff, voice, tick, pitch) {
+        var cursor = explicitVoiceCursor(staff, voice + 1, tick);
+        if (!cursor.segment || cursor.tick !== tick || !cursor.element || cursor.element.name !== "Chord") throw new Error("Expected chord is missing at " + tick);
+        for (var n = 0; n < cursor.element.notes.length; n++) if (cursor.element.notes[n].pitch === pitch) return cursor.element.notes[n];
+        throw new Error("Expected pitch is missing at " + tick);
+    }
+
+    function revisionValidateNote(note) {
+        voiceInteger(note.pitch, 0, 127, "note.pitch");
+        voiceInteger(note.tpc1, -1, 33, "note.tpc1");
+        voiceInteger(note.tpc2, -1, 33, "note.tpc2");
+        voiceInteger(note.userVelocity, -127, 127, "note.userVelocity");
+        voiceInteger(note.veloType, 0, 1, "note.veloType");
+        if (typeof note.tieForward !== "boolean") throw new Error("note.tieForward must be boolean");
+    }
+
+    function revisionPlainEvents(events) {
+        return events.map(function(event) {
+            var notes = event.notes.map(function(note) {
+                return {pitch: note.pitch, tpc1: note.tpc1, tpc2: note.tpc2,
+                        userVelocity: note.userVelocity, veloType: note.veloType, tieForward: !!note.tieForward};
+            });
+            notes.sort(function(a, b) { return a.pitch - b.pitch; });
+            return {tick: event.tick, durationTicks: event.durationTicks, notes: notes};
+        });
+    }
+
+    function revisionSoundRows(tracks, nativeInput) {
+        var sounds = [];
+        for (var ti = 0; ti < tracks.length; ti++) {
+            var events = tracks[ti].events, active = {};
+            for (var ei = 0; ei < events.length; ei++) {
+                var event = events[ei], continuing = {};
+                for (var ni = 0; ni < event.notes.length; ni++) {
+                    var note = event.notes[ni], sounding = active[note.pitch];
+                    if (sounding) {
+                        if (sounding[1] !== event.tick || sounding[3] !== note.tpc1 || sounding[4] !== note.tpc2 ||
+                            (nativeInput && !note.tieBack)) throw new Error("Nonadjacent or mismatched source tie chain");
+                        sounding[1] = event.tick + event.durationTicks;
+                    } else {
+                        if (nativeInput && note.tieBack) throw new Error("Source tie begins outside its voice");
+                        sounding = [event.tick, event.tick + event.durationTicks, note.pitch, note.tpc1, note.tpc2, note.userVelocity, note.veloType];
+                    }
+                    if (note.tieForward) continuing[note.pitch] = sounding;
+                    else sounds.push({staff: tracks[ti].staff, voice: tracks[ti].voice, event: sounding});
+                    delete active[note.pitch];
+                }
+                if (Object.keys(active).length) throw new Error("A tied source pitch has no adjacent continuation");
+                active = continuing;
+            }
+            if (Object.keys(active).length) throw new Error("A tie extends beyond score end");
+        }
+        return sounds;
+    }
+
+    function revisionSoundSignature(tracks, nativeInput) {
+        var rows = revisionSoundRows(tracks, nativeInput), sounds = {};
+        for (var i = 0; i < rows.length; i++) sounds[JSON.stringify(rows[i].event)] = true;
+        // Exact duplicate unisons may merge in the lossless arrangement mode.
+        return JSON.stringify(Object.keys(sounds).sort());
+    }
+
+    function revisionReleaseSignature(rows) {
+        return JSON.stringify(rows.map(function(row) {
+            return JSON.stringify([row.staff, row.voice].concat(row.event));
+        }).sort());
+    }
+
+    function revisionValidateReleaseEdits(sourceTracks, targets, edits, scoreEnd) {
+        if (!Array.isArray(edits) || !edits.length || edits.length > 200000) throw new Error("releaseEdits must be a nonempty bounded array");
+        var sourceKeys = sourceTracks.map(function(t) { return t.staff * 4 + t.voice; }).sort();
+        var targetKeys = targets.map(function(t) { return t.staff * 4 + t.voice; }).sort();
+        if (JSON.stringify(sourceKeys) !== JSON.stringify(targetKeys)) throw new Error("releaseEdits requires exactly the same source and target tracks");
+        var rows = revisionSoundRows(sourceTracks, true), seen = {}, verified = [];
+        for (var i = 0; i < edits.length; i++) {
+            var edit = edits[i];
+            if (!edit || Object.keys(edit).sort().join(",") !== "newEndTick,oldEndTick,pitch,staff,startTick,voice") throw new Error("Invalid releaseEdits item fields");
+            voiceInteger(edit.staff, 0, curScore.nstaves - 1, "releaseEdit.staff");
+            voiceInteger(edit.voice, 0, 3, "releaseEdit.voice");
+            voiceInteger(edit.startTick, 0, scoreEnd - 1, "releaseEdit.startTick");
+            voiceInteger(edit.pitch, 0, 127, "releaseEdit.pitch");
+            voiceInteger(edit.oldEndTick, edit.startTick + 1, scoreEnd, "releaseEdit.oldEndTick");
+            voiceInteger(edit.newEndTick, edit.startTick + 1, scoreEnd, "releaseEdit.newEndTick");
+            if (edit.oldEndTick === edit.newEndTick) throw new Error("releaseEdit must change the end tick");
+            var key = [edit.staff, edit.voice, edit.startTick, edit.pitch].join(":");
+            if (seen[key]) throw new Error("Duplicate releaseEdit for a note attack");
+            seen[key] = true;
+            var matches = [];
+            for (var ri = 0; ri < rows.length; ri++) {
+                var row = rows[ri];
+                if (row.staff === edit.staff && row.voice === edit.voice && row.event[0] === edit.startTick && row.event[2] === edit.pitch) matches.push(row);
+            }
+            if (matches.length !== 1) throw new Error("releaseEdit attack is missing or ambiguous: " + key);
+            if (matches[0].event[1] !== edit.oldEndTick) throw new Error("releaseEdit oldEndTick differs from the source: " + key);
+            matches[0].event[1] = edit.newEndTick;
+            verified.push({staff: edit.staff, voice: edit.voice, startTick: edit.startTick, pitch: edit.pitch,
+                           oldEndTick: edit.oldEndTick, newEndTick: edit.newEndTick});
+        }
+        var targetRows = revisionSoundRows(targets, false);
+        if (revisionReleaseSignature(rows) !== revisionReleaseSignature(targetRows)) throw new Error("Timing plan changes an unauthorized release, attack, pitch, spelling, velocity or track assignment");
+        return verified;
+    }
+
+    function revisionSupportedDuration(ticks) {
+        for (var base = division * 16; base >= division / 256; base /= 2) {
+            for (var dots = 0; dots <= 3; dots++) if (ticks === base * (2 - 1 / Math.pow(2, dots))) return true;
+        }
+        return false;
+    }
+
+    function applyNotationPlan(params) {
+        var sources, measures, sourceTracks, targets, touched = {}, untouchedSources = [], untouched, releaseEdits = [], pedalRewrite;
+        try {
+            if (!curScore) throw new Error("No score open");
+            measures = revisionMeasures();
+            revisionExpected(params.expected, measures);
+            if (params.expected.endTick === undefined) throw new Error("expected.endTick is required");
+            sources = revisionSources(params.sources);
+            sourceTracks = revisionTracks(sources, measures, true);
+            if (revisionFingerprint(sourceTracks) !== params.expected.sourceFingerprint) throw new Error("Source notes changed; read and plan again");
+            for (var s = 0; s < sources.length; s++) touched[sources[s].staff * 4 + sources[s].voice] = true;
+            // Pedal and all other spanner guards run after target validation.
+            if (!Array.isArray(params.targets) || !params.targets.length) throw new Error("targets must be nonempty");
+            targets = params.targets;
+            var destinationTracks = {};
+            var scoreEnd = measures[measures.length - 1].endTick;
+            for (var ti = 0; ti < targets.length; ti++) {
+                var target = targets[ti];
+                voiceInteger(target.staff, 0, curScore.nstaves - 1, "target.staff");
+                voiceInteger(target.voice, 0, 3, "target.voice");
+                var track = target.staff * 4 + target.voice;
+                if (destinationTracks[track]) throw new Error("Duplicate destination track");
+                destinationTracks[track] = true;
+                if (!touched[track]) throw new Error("Every destination must be included in sources, including empty destination voices");
+                if (!Array.isArray(target.events) || !target.events.length) throw new Error("Every target needs a full-score event timeline including rests");
+                var nextTick = 0, measureIndex = 0;
+                for (var ei = 0; ei < target.events.length; ei++) {
+                    var event = target.events[ei];
+                    voiceInteger(event.tick, 0, scoreEnd - 1, "event.tick");
+                    voiceInteger(event.durationTicks, 1, scoreEnd, "event.durationTicks");
+                    if (!revisionSupportedDuration(event.durationTicks)) throw new Error("Split duration into ordinary or dotted note values before applying");
+                    if (event.tick !== nextTick) throw new Error("Target timeline has a gap or overlap");
+                    while (measureIndex + 1 < measures.length && event.tick >= measures[measureIndex].endTick) measureIndex++;
+                    if (event.tick + event.durationTicks > measures[measureIndex].endTick) throw new Error("Split events at measure boundaries");
+                    if (!Array.isArray(event.notes) || event.notes.length > 128) throw new Error("Invalid event.notes");
+                    var pitches = {};
+                    for (var ni = 0; ni < event.notes.length; ni++) {
+                        var note = event.notes[ni];
+                        revisionValidateNote(note);
+                        if (pitches[note.pitch]) throw new Error("Duplicate pitch in chord");
+                        pitches[note.pitch] = true;
+                        if (note.tieForward) {
+                            var next = target.events[ei + 1], match = null;
+                            if (next && next.tick === event.tick + event.durationTicks) {
+                                for (var nn = 0; nn < next.notes.length; nn++) if (next.notes[nn].pitch === note.pitch) match = next.notes[nn];
+                            }
+                            if (!match || match.tpc1 !== note.tpc1 || match.tpc2 !== note.tpc2) throw new Error("Tie has no adjacent note of matching pitch and spelling");
+                        }
+                    }
+                    nextTick += event.durationTicks;
+                }
+                if (nextTick !== scoreEnd) throw new Error("Target timeline must end at score end");
+            }
+            if (params.releaseEdits !== undefined) {
+                releaseEdits = revisionValidateReleaseEdits(sourceTracks, targets, params.releaseEdits, scoreEnd);
+            } else if (revisionSoundSignature(sourceTracks, true) !== revisionSoundSignature(targets, false)) throw new Error("Plan changes note attacks, releases, pitches, spelling or attack velocities");
+            pedalRewrite = revisionPreparePedalRewrite(touched, targets, scoreEnd);
+            for (var us = 0; us < curScore.nstaves; us++) for (var uv = 0; uv < 4; uv++) if (!touched[us * 4 + uv]) untouchedSources.push({staff: us, voice: uv});
+            untouched = JSON.stringify(revisionTracks(untouchedSources, measures, false));
+        } catch (e) { return {error: e.toString()}; }
+
+        return executeWithUndo(function() {
+            revisionDetachPedals(pedalRewrite);
+            var trackKeys = Object.keys(touched);
+            // First detach ties so removing one chord cannot affect another cached note wrapper.
+            for (var ki = 0; ki < trackKeys.length; ki++) {
+                var key = Number(trackKeys[ki]), staff = Math.floor(key / 4), voice = key % 4;
+                for (var mi = 0; mi < measures.length; mi++) {
+                    var measure = measures[mi];
+                    var count = 0;
+                    while (true) {
+                        var tie = null;
+                        for (var segment = measure.nativeMeasure.firstSegment; segment && segment.tick < measure.endTick && !tie; segment = segment.next) {
+                            var el = segment.elementAt(key);
+                            if (el && el.name === "Chord") for (var ni = 0; ni < el.notes.length; ni++) {
+                                if (el.notes[ni].tieForward) { tie = el.notes[ni].tieForward; break; }
+                            }
+                        }
+                        if (!tie) break;
+                        if (++count > 4096) throw new Error("Tie removal did not converge");
+                        removeElement(tie);
+                    }
+                }
+            }
+            for (var ki = 0; ki < trackKeys.length; ki++) {
+                var key = Number(trackKeys[ki]), staff = Math.floor(key / 4), voice = key % 4;
+                for (var mi = 0; mi < measures.length; mi++) {
+                    var measure = measures[mi], count = 0;
+                    while (true) {
+                        var chord = findVoiceElement(measure, staff, voice + 1, true);
+                        if (!chord) break;
+                        if (++count > 4096) throw new Error("Chord removal did not converge");
+                        removeElement(chord);
+                    }
+                    if (voice === 0 || destinationTracks[key]) fillVoiceMeasure(measure, staff, voice + 1);
+                    else {
+                        count = 0;
+                        while (true) {
+                            var rest = findVoiceElement(measure, staff, voice + 1, false);
+                            if (!rest) break;
+                            if (++count > 4096) throw new Error("Rest removal did not converge");
+                            removeElement(rest);
+                        }
+                    }
+                }
+            }
+            for (var ti = 0; ti < targets.length; ti++) {
+                var target = targets[ti];
+                for (var ei = 0; ei < target.events.length; ei++) {
+                    var event = target.events[ei];
+                    var cursor = explicitVoiceCursor(target.staff, target.voice + 1, event.tick);
+                    if (!cursor.segment || cursor.tick !== event.tick) throw new Error("Target onset is unavailable at " + event.tick);
+                    cursor.setDuration(event.durationTicks, division * 4);
+                    if (!event.notes.length) cursor.addRest();
+                    else {
+                        cursor.addNote(event.notes[0].pitch, false);
+                        cursor = explicitVoiceCursor(target.staff, target.voice + 1, event.tick);
+                        for (var ni = 1; ni < event.notes.length; ni++) {
+                            var newNote = newElement(Element.NOTE);
+                            newNote.pitch = event.notes[ni].pitch;
+                            cursor.add(newNote);
+                        }
+                        for (var ni = 0; ni < event.notes.length; ni++) {
+                            var desired = event.notes[ni];
+                            var written = revisionNativeNote(target.staff, target.voice, event.tick, desired.pitch);
+                            written.tpc1 = desired.tpc1;
+                            written.tpc2 = desired.tpc2;
+                            written.veloType = desired.veloType;
+                            written.userVelocity = desired.userVelocity;
+                        }
+                    }
+                    var check = explicitVoiceCursor(target.staff, target.voice + 1, event.tick);
+                    if (!check.element || check.element.actualDuration.ticks !== event.durationTicks) throw new Error("Unsupported duration at " + event.tick + "; rewrite rolled back");
+                }
+            }
+            for (var ti = 0; ti < targets.length; ti++) {
+                var target = targets[ti];
+                for (var ei = 0; ei < target.events.length; ei++) {
+                    var event = target.events[ei];
+                    for (var ni = 0; ni < event.notes.length; ni++) if (event.notes[ni].tieForward) {
+                        var note = revisionNativeNote(target.staff, target.voice, event.tick, event.notes[ni].pitch);
+                        var nextNote = revisionNativeNote(target.staff, target.voice, event.tick + event.durationTicks, event.notes[ni].pitch);
+                        if (!note.tieForward) {
+                            curScore.selection.clear();
+                            curScore.selection.select(note, false);
+                            cmd("tie");
+                        }
+                        note = revisionNativeNote(target.staff, target.voice, event.tick, event.notes[ni].pitch);
+                        if (!note.tieForward || !note.tieForward.endNote || !note.tieForward.endNote.is(nextNote)) throw new Error("Tie creation failed at " + event.tick);
+                    }
+                }
+            }
+            for (var ti = 0; ti < targets.length; ti++) {
+                var target = targets[ti];
+                var actual = revisionTracks([{staff: target.staff, voice: target.voice}], measures, true)[0];
+                if (JSON.stringify(revisionPlainEvents(actual.events)) !== JSON.stringify(revisionPlainEvents(target.events))) throw new Error("Written pitches, durations, spelling, dynamics or ties differ from plan");
+            }
+            for (var si = 0; si < sources.length; si++) {
+                var source = sources[si];
+                if (destinationTracks[source.staff * 4 + source.voice]) continue;
+                var cleared = revisionTracks([source], measures, false)[0];
+                for (var ei = 0; ei < cleared.events.length; ei++) if (cleared.events[ei].notes.length) throw new Error("A source still contains notes");
+                if (source.voice !== 0 && cleared.events.length) throw new Error("A cleared secondary voice still contains rests");
+            }
+            if (JSON.stringify(revisionTracks(untouchedSources, measures, false)) !== untouched) throw new Error("An unrelated voice changed; rewrite rolled back");
+            revisionExpected(params.expected, revisionMeasures());
+            var pedalReceipt = revisionRestorePedals(pedalRewrite, scoreEnd);
+            curScore.selection.clear();
+            selectionState = {startStaff: targets[0].staff, endStaff: targets[0].staff + 1, startTick: 0, elements: []};
+            return {success: true, sources: sources, targets: targets.map(function(t) { return {staff: t.staff, voice: t.voice, eventCount: t.events.length}; }),
+                    releaseEdits: releaseEdits, pedalPreservation: pedalReceipt,
+                    message: "Native notation plan applied and verified as one undo command"};
+        });
+    }
+
+    function arrangeNotationParts(params) {
+        var parts = [], order, names;
+        try {
+            if (!curScore) throw new Error("No score open");
+            revisionExpected(params.expected, revisionMeasures());
+            for (var i = 0; i < curScore.parts.length; i++) parts.push(curScore.parts[i]);
+            order = params.order === undefined ? parts.map(function(p, index) { return index; }) : params.order;
+            names = params.names || [];
+            if (!Array.isArray(order) || order.length !== parts.length) throw new Error("order must be a permutation of all part indexes");
+            var seen = {};
+            for (var i = 0; i < order.length; i++) {
+                voiceInteger(order[i], 0, parts.length - 1, "part index");
+                if (seen[order[i]]) throw new Error("Duplicate part index");
+                seen[order[i]] = true;
+            }
+            if (!Array.isArray(names)) throw new Error("names must be an array");
+            for (var i = 0; i < names.length; i++) {
+                voiceInteger(names[i].partIndex, 0, parts.length - 1, "name.partIndex");
+                if (typeof names[i].longName !== "string" || typeof names[i].shortName !== "string") throw new Error("Part longName and shortName are required strings");
+            }
+            if (typeof curScore.moveParts !== "function" || typeof curScore.setInstrumentName !== "function") throw new Error("Part arrangement requires MuseScore 4.7");
+        } catch (e) { return {error: e.toString()}; }
+        return executeWithUndo(function() {
+            for (var i = 0; i < names.length; i++) {
+                var name = names[i], part = parts[name.partIndex];
+                curScore.setInstrumentName(part, fraction(0, 1), name.longName);
+                curScore.setInstrumentAbbreviature(part, fraction(0, 1), name.shortName);
+                if (part.longName !== name.longName || part.shortName !== name.shortName) throw new Error("Part name update failed");
+            }
+            for (var i = order.length - 2; i >= 0; i--) curScore.moveParts([parts[order[i]]], parts[order[i + 1]], 0);
+            for (var i = 0; i < order.length; i++) if (!curScore.parts[i].is(parts[order[i]])) throw new Error("Part ordering failed");
+            return {success: true, parts: revisionParts()};
+        });
+    }
+
+    // processCommand: case "finish_notation_layout": return finishNotationLayout(command.params);
+    // Uses the revision helpers from voice_revision_functions.qmlfrag.
+    function layoutInitialKey(staff) {
+        var found = null;
+        for (var segment = curScore.firstMeasure.firstSegment; segment && segment.tick === 0; segment = segment.next) {
+            var element = segment.elementAt(staff * 4);
+            if (element && element.name === "KeySig") {
+                if (found) throw new Error("Multiple initial key signatures on staff " + staff);
+                found = element;
+            }
+        }
+        return found;
+    }
+
+    function layoutInitialKeyState() {
+        var result = [];
+        for (var staff = 0; staff < curScore.nstaves; staff++) {
+            var key = layoutInitialKey(staff);
+            result.push({staff: staff, present: !!key, actualKey: key ? key.actualKey : null,
+                         concertKey: key ? key.concertKey : null,
+                         staffKey: curScore.staves[staff].key(fraction(0, 1))});
+        }
+        return result;
+    }
+
+    function layoutFindTitle(expectedText) {
+        var matches = [];
+        // .prev includes frames; .prevMeasure deliberately skips them.
+        for (var frame = curScore.firstMeasure.prev; frame; frame = frame.prev) {
+            if (frame.type !== Element.VBOX) continue;
+            for (var i = 0; i < frame.elements.length; i++) {
+                var element = frame.elements[i];
+                if (element.name === "Text" && element.subStyle === Tid.TITLE && element.text === expectedText) matches.push(element);
+            }
+        }
+        if (matches.length !== 1) throw new Error("Expected exactly one matching title in the opening vertical frame; found " + matches.length);
+        return matches[0];
+    }
+
+    function finishNotationLayout(params) {
+        var measures, sources, notesBefore, keysBefore, initialKeys, wanted = {}, titleElement = null;
+        try {
+            if (!curScore) throw new Error("No score open");
+            params = params || {};
+            measures = revisionMeasures();
+            revisionExpected(params.expected, measures);
+            initialKeys = params.initialKeys || [];
+            if (!Array.isArray(initialKeys)) throw new Error("initialKeys must be an array");
+            if (!initialKeys.length && params.title === undefined) throw new Error("Provide initialKeys or title");
+            keysBefore = layoutInitialKeyState();
+            for (var i = 0; i < initialKeys.length; i++) {
+                var requested = initialKeys[i];
+                voiceInteger(requested.staff, 0, curScore.nstaves - 1, "initialKeys.staff");
+                voiceInteger(requested.key, -7, 7, "initialKeys.key");
+                if (requested.expectedKey !== undefined) voiceInteger(requested.expectedKey, -7, 7, "initialKeys.expectedKey");
+                if (wanted[requested.staff] !== undefined) throw new Error("Duplicate initialKeys.staff");
+                wanted[requested.staff] = requested.key;
+                var current = keysBefore[requested.staff];
+                if (requested.expectedKey !== undefined &&
+                    ((current.present && (current.actualKey !== requested.expectedKey || current.concertKey !== requested.expectedKey)) ||
+                     (!current.present && current.staffKey !== requested.expectedKey))) {
+                    throw new Error("Initial key no longer matches expectedKey on staff " + requested.staff);
+                }
+                if (current.present && (current.actualKey !== requested.key || current.concertKey !== requested.key)) {
+                    if (requested.expectedKey === undefined) throw new Error("Existing initial key differs on staff " + requested.staff + "; provide the observed expectedKey to change it");
+                }
+            }
+            if (params.title !== undefined) {
+                if (!params.title || typeof params.title.expectedText !== "string" || typeof params.title.newText !== "string" ||
+                    !params.title.expectedText.length || !params.title.newText.length) throw new Error("title requires nonempty expectedText and newText strings");
+                titleElement = layoutFindTitle(params.title.expectedText);
+            }
+            sources = revisionSources();
+            var tracksBefore = revisionTracks(sources, measures, false);
+            notesBefore = JSON.stringify(tracksBefore);
+            if (params.expected.sourceFingerprint !== undefined && params.expected.sourceFingerprint !== revisionFingerprint(tracksBefore)) {
+                throw new Error("Score note events changed; read and plan again");
+            }
+        } catch (e) { return {error: e.toString()}; }
+        return executeWithUndo(function() {
+            for (var i = 0; i < initialKeys.length; i++) {
+                var requested = initialKeys[i];
+                var previous = keysBefore[requested.staff];
+                if (previous.present && previous.actualKey === requested.key && previous.concertKey === requested.key) continue;
+                if (previous.present) {
+                    // Generated C-major headers reject property writes. Replacing the
+                    // verified key also refreshes the native staff key map via add/remove.
+                    removeElement(layoutInitialKey(requested.staff));
+                    if (layoutInitialKey(requested.staff)) throw new Error("Could not replace the existing initial key on staff " + requested.staff);
+                }
+                var cursor = explicitVoiceCursor(requested.staff, 1, 0);
+                if (!cursor.segment || cursor.tick !== 0) throw new Error("Cannot locate initial segment of staff " + requested.staff);
+                var key = newElement(Element.KEYSIG);
+                // Current plugin API calls these concertKey and actualKey; .key is not writable API.
+                key.concertKey = requested.key;
+                key.actualKey = requested.key;
+                cursor.add(key);
+            }
+            if (titleElement) titleElement.text = params.title.newText;
+            var after = layoutInitialKeyState();
+            for (var staff = 0; staff < after.length; staff++) {
+                if (wanted[staff] === undefined) {
+                    if (JSON.stringify(after[staff]) !== JSON.stringify(keysBefore[staff])) throw new Error("An unrelated staff's initial key changed; completion rolled back");
+                } else if (!after[staff].present || after[staff].actualKey !== wanted[staff] ||
+                           after[staff].concertKey !== wanted[staff] || after[staff].staffKey !== wanted[staff]) {
+                    throw new Error("Initial key signature did not take effect on staff " + staff);
+                }
+            }
+            if (titleElement && titleElement.text !== params.title.newText) throw new Error("Title update failed");
+            if (JSON.stringify(revisionTracks(sources, measures, false)) !== notesBefore) throw new Error("Note events changed; completion rolled back");
+            revisionExpected(params.expected, revisionMeasures());
+            return {success: true, initialKeys: after, title: titleElement ? titleElement.text : null,
+                    message: "Initial key signatures and visible title updated in one undo command; all note events preserved"};
+        });
+    }
+
+    // Local draft only: native sustain-pedal insertion. Route apply_pedal_plan
+    // to applyPedalPlan(params). Requires the existing notation revision helpers.
+    // Verified API source: MuseScore v4.7.5 src/engraving/api/v1/{elements.h,
+    // scoreelement.cpp,cursor.cpp,qmlpluginapi.h}; src/engraving/dom/spanner.cpp.
+    // API v1 exposes Spanner.SEGMENT, not Anchor.SEGMENT. spannerTicks is the
+    // duration Fraction, despite an old header comment describing an end tick.
+
+    function pedalObjectKeys(value, required, label) {
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(label + " must be an object");
+        var keys = Object.keys(value).sort(), expected = required.slice().sort();
+        if (JSON.stringify(keys) !== JSON.stringify(expected)) throw new Error(label + " has missing or unknown fields");
+    }
+
+    function pedalPartForStaff(staff, parts) {
+        var found = -1;
+        for (var p = 0; p < parts.length; p++) {
+            if (staff >= parts[p].startStaff && staff < parts[p].endStaff) {
+                if (found !== -1) throw new Error("Overlapping native part staff ranges");
+                found = p;
+            }
+        }
+        if (found < 0) throw new Error("Cannot determine the native part for staff " + staff);
+        return found;
+    }
+
+    function pedalSpansConflict(a, b) {
+        // A lift and a fresh depression at the same tick is intentional.
+        return a.partIndex === b.partIndex && a.startTick < b.endTick && b.startTick < a.endTick;
+    }
+
+    function pedalValidateSpans(spans, nstaves, scoreEnd, parts, existing) {
+        if (!Array.isArray(spans) || !spans.length || spans.length > 8192) throw new Error("spans must contain 1 through 8192 intervals");
+        var result = [];
+        for (var i = 0; i < spans.length; i++) {
+            var input = spans[i];
+            pedalObjectKeys(input, input.visible === undefined ? ["staff", "startTick", "endTick"] : ["staff", "startTick", "endTick", "visible"], "span");
+            if (input.visible !== undefined && typeof input.visible !== "boolean") throw new Error("span.visible must be a boolean");
+            var staff = voiceInteger(input.staff, 0, nstaves - 1, "span.staff");
+            var start = voiceInteger(input.startTick, 0, scoreEnd - 1, "span.startTick");
+            var end = voiceInteger(input.endTick, 1, scoreEnd, "span.endTick");
+            if (end <= start) throw new Error("span.endTick must be after startTick");
+            var span = {staff: staff, startTick: start, endTick: end, visible: input.visible !== false, partIndex: pedalPartForStaff(staff, parts)};
+            for (var j = 0; j < result.length; j++) if (pedalSpansConflict(span, result[j])) throw new Error("Requested pedal intervals overlap on the same instrument part");
+            for (var j = 0; j < existing.length; j++) if (pedalSpansConflict(span, existing[j])) throw new Error("A requested interval conflicts with an existing Pedal/LetRing on the same instrument part");
+            result.push(span);
+        }
+        result.sort(function(a, b) { return a.staff - b.staff || a.startTick - b.startTick || a.endTick - b.endTick; });
+        return result;
+    }
+
+    function pedalFractionTicks(value, label) {
+        if (!value || typeof value.ticks !== "number" || !isFinite(value.ticks) || Math.floor(value.ticks) !== value.ticks) throw new Error("Native " + label + " is not a tick Fraction");
+        return value.ticks;
+    }
+
+    function pedalNativeSpanners(parts) {
+        if (curScore.spanners === undefined || typeof curScore.spanners.length !== "number") throw new Error("Native pedal editing requires MuseScore 4.7+ score.spanners");
+        var all = [], pedals = [];
+        for (var i = 0; i < curScore.spanners.length; i++) {
+            var nativeSpan = curScore.spanners[i];
+            var start = pedalFractionTicks(nativeSpan.spannerTick, "spannerTick");
+            var duration = pedalFractionTicks(nativeSpan.spannerTicks, "spannerTicks");
+            var metadata = {name: nativeSpan.name, track: nativeSpan.track, track2: nativeSpan.spannerTrack2,
+                            anchor: nativeSpan.anchor, startTick: start, endTick: start + duration,
+                            play: nativeSpan.play, visible: nativeSpan.visible};
+            if (nativeSpan.name === "Pedal" || nativeSpan.name === "LetRing") {
+                var staff = Math.floor(nativeSpan.track / 4);
+                voiceInteger(staff, 0, curScore.nstaves - 1, "existing Pedal staff");
+                if (duration <= 0) throw new Error("Existing Pedal has an invalid duration");
+                metadata.staff = staff;
+                metadata.partIndex = pedalPartForStaff(staff, parts);
+                metadata.beginText = nativeSpan.beginText;
+                metadata.endText = nativeSpan.endText;
+                metadata.beginHookType = nativeSpan.beginHookType;
+                metadata.endHookType = nativeSpan.endHookType;
+                metadata.lineVisible = nativeSpan.lineVisible;
+                pedals.push(metadata);
+            }
+            all.push(metadata);
+        }
+        return {all: all, pedals: pedals};
+    }
+
+    function pedalMetadataSignature(spans) {
+        // A multiset comparison preserves duplicate existing spanners as well.
+        var serialized = spans.map(function(span) { return JSON.stringify(span); });
+        serialized.sort();
+        return JSON.stringify(serialized);
+    }
+
+    function pedalNativeCursor(staff, tick) {
+        for (var voice = 0; voice < 4; voice++) {
+            var cursor = explicitVoiceCursor(staff, voice + 1, tick);
+            if (cursor.segment && cursor.tick === tick && cursor.element &&
+                (cursor.element.name === "Chord" || (cursor.element.name === "Rest" && !cursor.element.gap))) return cursor;
+        }
+        throw new Error("Pedal start must match an existing chord/rest on staff " + staff + " at tick " + tick);
+    }
+
+    function pedalDiagnosticValue(value) {
+        if (value === undefined) return "<undefined>";
+        if (value === null) return null;
+        if (typeof value === "string" || typeof value === "boolean" || typeof value === "number") return value;
+        return String(value);
+    }
+
+    function pedalPropertyDiagnostics(actual, expected, phase) {
+        var checks = {}, failures = [];
+        for (var property in expected) {
+            var value = actual[property], matches = value === expected[property];
+            checks[property] = {actual: pedalDiagnosticValue(value), expected: expected[property], actualType: typeof value, matches: matches};
+            if (!matches) failures.push(property);
+        }
+        return {phase: phase, checks: checks, failedProperties: failures};
+    }
+
+    function pedalThrowDiagnostics(message, diagnostics) {
+        var error = new Error(message + ": " + JSON.stringify(diagnostics));
+        error.pedalDiagnostics = diagnostics;
+        throw error;
+    }
+
+    function pedalConfigureNative(pedal, span, track) {
+        if (!pedal || pedal.name !== "Pedal" || pedal.spannerTick === undefined || pedal.spannerTicks === undefined ||
+            pedal.anchor === undefined || pedal.beginHookType === undefined || pedal.endHookType === undefined ||
+            pedal.lineVisible === undefined) throw new Error("The native Pedal API is incomplete");
+        if (typeof Spanner === "undefined" || Spanner.SEGMENT === undefined ||
+            typeof HookType === "undefined" || HookType.NONE === undefined || HookType.HOOK_90 === undefined) throw new Error("Required native pedal enums are unavailable");
+        pedal.anchor = Spanner.SEGMENT;
+        pedal.spannerTick = fraction(span.startTick, division * 4);
+        pedal.spannerTicks = fraction(span.endTick - span.startTick, division * 4);
+        // Cursor.add sets score, track, and parent. Do not depend on TRACK's
+        // QVariant/SIZE_T setter or attachment-derived track2 before insertion.
+        pedal.play = true;
+        pedal.visible = span.visible !== false;
+        pedal.lineVisible = span.visible !== false;
+        pedal.beginHookType = HookType.NONE;
+        pedal.endHookType = HookType.HOOK_90;
+        pedal.beginText = "<sym>keyboardPedalPed</sym>";
+        pedal.endText = "";
+        var actual = {anchor: pedal.anchor,
+                      startTick: pedal.spannerTick ? pedal.spannerTick.ticks : undefined,
+                      durationTicks: pedal.spannerTicks ? pedal.spannerTicks.ticks : undefined,
+                      play: pedal.play, visible: pedal.visible, lineVisible: pedal.lineVisible,
+                      beginHookType: pedal.beginHookType, endHookType: pedal.endHookType,
+                      beginText: pedal.beginText, endText: pedal.endText};
+        var expected = {anchor: Spanner.SEGMENT, startTick: span.startTick, durationTicks: span.endTick - span.startTick,
+                        play: true, visible: span.visible !== false, lineVisible: span.visible !== false, beginHookType: HookType.NONE,
+                        endHookType: HookType.HOOK_90, beginText: "<sym>keyboardPedalPed</sym>", endText: ""};
+        var diagnostics = pedalPropertyDiagnostics(actual, expected, "beforeInsertion");
+        diagnostics.deferredAttachment = {track: {actual: pedalDiagnosticValue(pedal.track), expectedAfterInsertion: track},
+                                          track2: {actual: pedalDiagnosticValue(pedal.spannerTrack2), expectedAfterInsertion: track}};
+        if (diagnostics.failedProperties.length) pedalThrowDiagnostics("Native Pedal configurable properties did not accept requested values", diagnostics);
+        return diagnostics;
+    }
+
+    function applyPedalPlan(params) {
+        var measures, sources, parts, spans, before, noteSnapshot, sourceFingerprint, prepared = [];
+        try {
+            if (!curScore) throw new Error("No score open");
+            pedalObjectKeys(params, ["expected", "spans"], "plan");
+            pedalObjectKeys(params.expected, ["scoreId", "nstaves", "nmeasures"], "expected");
+            measures = revisionMeasures();
+            revisionExpected(params.expected, measures);
+            parts = revisionParts();
+            before = pedalNativeSpanners(parts);
+            spans = pedalValidateSpans(params.spans, curScore.nstaves, measures[measures.length - 1].endTick, parts, before.pedals);
+            if (typeof Element === "undefined" || Element.PEDAL === undefined) throw new Error("Native Pedal element type is unavailable");
+            for (var i = 0; i < spans.length; i++) {
+                var cursor = pedalNativeCursor(spans[i].staff, spans[i].startTick);
+                // The native implementation can synthesize TimeTickAnchor for
+                // other end ticks, but the draft deliberately requires a real
+                // endpoint until that additional path has a native smoke test.
+                if (spans[i].endTick !== measures[measures.length - 1].endTick) pedalNativeCursor(spans[i].staff, spans[i].endTick);
+                var track = spans[i].staff * 4 + cursor.voice;
+                var pedal = newElement(Element.PEDAL);
+                var diagnostics = pedalConfigureNative(pedal, spans[i], track);
+                prepared.push({span: spans[i], track: track, pedal: pedal, diagnostics: diagnostics});
+            }
+            sources = revisionSources();
+            noteSnapshot = JSON.stringify(revisionTracks(sources, measures, false));
+            sourceFingerprint = revisionFingerprint(JSON.parse(noteSnapshot));
+        } catch (e) { return {error: e.toString(), diagnostics: e.pedalDiagnostics || null}; }
+
+        return executeWithUndo(function() {
+            for (var i = 0; i < prepared.length; i++) {
+                var item = prepared[i], cursor = pedalNativeCursor(item.span.staff, item.span.startTick);
+                if (cursor.voice + item.span.staff * 4 !== item.track) throw new Error("Native pedal anchor track changed");
+                cursor.add(item.pedal);
+            }
+            if (JSON.stringify(revisionTracks(sources, revisionMeasures(), false)) !== noteSnapshot) throw new Error("Pedal insertion unexpectedly changed notes, ties, spelling, velocity, or rests");
+            var after = pedalNativeSpanners(parts), expectedAll = before.all.slice(), added = [];
+            for (var i = 0; i < prepared.length; i++) {
+                var item = prepared[i];
+                var candidates = after.pedals.filter(function(span) {
+                    return span.staff === item.span.staff && span.startTick === item.span.startTick && span.endTick === item.span.endTick;
+                });
+                if (candidates.length !== 1) throw new Error("Native Pedal did not appear exactly once at the requested interval");
+                var actual = candidates[0];
+                var expected = {track: item.track, track2: item.track, anchor: Spanner.SEGMENT,
+                                startTick: item.span.startTick, endTick: item.span.endTick,
+                                play: true, visible: item.span.visible !== false, lineVisible: item.span.visible !== false, beginHookType: HookType.NONE,
+                                endHookType: HookType.HOOK_90, beginText: "<sym>keyboardPedalPed</sym>", endText: ""};
+                var diagnostics = pedalPropertyDiagnostics(actual, expected, "afterInsertion");
+                if (diagnostics.failedProperties.length) pedalThrowDiagnostics("Native Pedal changed properties on insertion", diagnostics);
+                expectedAll.push(actual);
+                added.push(actual);
+            }
+            if (pedalMetadataSignature(expectedAll) !== pedalMetadataSignature(after.all)) throw new Error("An existing native spanner changed while adding pedal lines");
+            return {success: true, addedPedals: spans.length, sourceFingerprint: sourceFingerprint,
+                    notesUnchanged: true, spans: added,
+                    preInsertDiagnostics: prepared.map(function(item) { return item.diagnostics; })};
+        });
+    }
+
+    // V6 local draft: preserve segment-anchored Pedal during notation rewrite.
+    // The native engine caches Chord anchors even for SEGMENT spanners. Detach
+    // affected pedals before deleting chords and recreate them in the SAME undo.
+    // Only exposed property values are compared; saved-score QA is still required.
+    function revisionPedalValue(value, property) {
+        if (value === undefined) return undefined;
+        if (value === null) throw new Error("Native Pedal property is null: " + property);
+        if (typeof value === "string" || typeof value === "boolean") return value;
+        if (typeof value === "number" && isFinite(value)) return value;
+        if (typeof value.x === "number" && typeof value.y === "number" && isFinite(value.x) && isFinite(value.y)) {
+            return {x: value.x, y: value.y};
+        }
+        if (property === "color") return String(value);
+        if (property === "beginTextAlign" || property === "continueTextAlign" || property === "endTextAlign") {
+            throw new Error("Affected Pedal/LetRing rewrite cannot preserve opaque native Align property " + property +
+                            "; keep this sustain track unchanged (actual type " + typeof value + ", " + String(value) + ")");
+        }
+        throw new Error("Cannot snapshot native Pedal property: " + property);
+    }
+
+    function revisionPedalProperties(pedal) {
+        // Values exposed by the stable API v1. Skip optional unavailable values;
+        // property equality is checked again on the fresh native object pre-edit.
+        var names = ["play", "visible", "lineVisible", "beginHookType", "endHookType",
+                     "beginText", "continueText", "endText", "lineWidth", "lineStyle",
+                     "dashLineLen", "dashGapLen", "placement", "autoplace", "color",
+                     "offset", "systemFlag", "textSizeSpatiumDependent",
+                     "beginHookHeight", "endHookHeight", "beginTextAlign", "continueTextAlign", "endTextAlign",
+                     "beginTextPosition", "continueTextPosition", "endTextPosition",
+                     "beginTextPlace", "continueTextPlace", "endTextPlace",
+                     "beginTextOffset", "continueTextOffset", "endTextOffset",
+                     "beginFontFace", "continueFontFace", "endFontFace",
+                     "beginFontSize", "continueFontSize", "endFontSize",
+                     "beginFontStyle", "continueFontStyle", "endFontStyle", "gapBetweenTextAndLine",
+                     "beginLineArrowHeight", "beginLineArrowWidth", "endLineArrowHeight", "endLineArrowWidth",
+                     "beginFilledArrowHeight", "beginFilledArrowWidth", "endFilledArrowHeight", "endFilledArrowWidth"];
+        var result = {};
+        for (var i = 0; i < names.length; i++) {
+            var value = revisionPedalValue(pedal[names[i]], names[i]);
+            if (value !== undefined) result[names[i]] = value;
+        }
+        return result;
+    }
+
+    function revisionPedalTouches(nativeSpan, touched) {
+        if (touched[nativeSpan.track] || touched[nativeSpan.spannerTrack2]) return true;
+        var start = nativeSpan.startElement, end = nativeSpan.endElement;
+        return !!((start && touched[start.track]) || (end && touched[end.track]));
+    }
+
+    function revisionNonTieSpanners(parts, detailedTracks) {
+        var basic = pedalNativeSpanners(parts).all, result = [];
+        for (var i = 0; i < basic.length; i++) {
+            if (basic[i].name === "Tie") continue;
+            var metadata = basic[i];
+            if ((metadata.name === "Pedal" || metadata.name === "LetRing") &&
+                (!detailedTracks || revisionPedalTouches(curScore.spanners[i], detailedTracks))) {
+                metadata.properties = revisionPedalProperties(curScore.spanners[i]);
+            }
+            result.push(metadata);
+        }
+        return result;
+    }
+
+    function revisionExactPedalCursor(track, tick) {
+        var cursor = explicitVoiceCursor(Math.floor(track / 4), track % 4 + 1, tick);
+        if (!cursor.segment || cursor.tick !== tick || !cursor.element ||
+            (cursor.element.name !== "Chord" && (cursor.element.name !== "Rest" || cursor.element.gap))) {
+            throw new Error("Rewritten Pedal requires a chord/rest on original track " + track + " at tick " + tick);
+        }
+        return cursor;
+    }
+
+    function revisionPedalTargetAnchor(metadata, targets, touched, scoreEnd) {
+        var track = metadata.track;
+        if (!touched[track]) {
+            revisionExactPedalCursor(track, metadata.startTick);
+            if (metadata.endTick !== scoreEnd) revisionExactPedalCursor(track, metadata.endTick);
+            return;
+        }
+        var target = null;
+        for (var i = 0; i < targets.length; i++) if (targets[i].staff * 4 + targets[i].voice === track) target = targets[i];
+        if (!target) throw new Error("Pedal anchor track cannot be cleared; include original track as a target");
+        var start = false, end = metadata.endTick === scoreEnd;
+        for (var i = 0; i < target.events.length; i++) {
+            if (target.events[i].tick === metadata.startTick) start = true;
+            if (target.events[i].tick === metadata.endTick) end = true;
+        }
+        if (!start || !end) throw new Error("Target timeline omits an existing Pedal anchor tick");
+    }
+
+    function revisionPreparedPedal(metadata) {
+        var pedal = newElement(metadata.name === "LetRing" ? Element.LET_RING : Element.PEDAL);
+        if (metadata.name === "LetRing") letRingConfigureNative(pedal, metadata, metadata.track);
+        else pedalConfigureNative(pedal, metadata, metadata.track);
+        var properties = metadata.properties;
+        for (var property in properties) {
+            var current = revisionPedalValue(pedal[property], property), desired = properties[property];
+            if (JSON.stringify(current) === JSON.stringify(desired)) continue;
+            pedal[property] = desired && typeof desired === "object" ? Qt.point(desired.x, desired.y) : desired;
+        }
+        if (JSON.stringify(revisionPedalProperties(pedal)) !== JSON.stringify(properties)) {
+            throw new Error("Native Pedal cannot reproduce its existing properties before rewrite");
+        }
+        if (pedal.anchor !== metadata.anchor || pedal.spannerTick.ticks !== metadata.startTick ||
+            pedal.spannerTicks.ticks !== metadata.endTick - metadata.startTick) throw new Error("Native Pedal interval preparation failed");
+        return pedal;
+    }
+
+    function revisionPreparePedalRewrite(touched, targets, scoreEnd) {
+        var parts = revisionParts(), before = revisionNonTieSpanners(parts, touched), prepared = [];
+        for (var i = 0; i < curScore.spanners.length; i++) {
+            var nativeSpan = curScore.spanners[i], start = nativeSpan.startElement, end = nativeSpan.endElement;
+            var affectsStart = start && touched[start.track], affectsEnd = end && touched[end.track];
+            var affectsTrack = touched[nativeSpan.track] || touched[nativeSpan.spannerTrack2];
+            if (nativeSpan.name === "Tie") {
+                if (!!affectsStart !== !!affectsEnd) throw new Error("A tie leaves the source track set");
+                continue;
+            }
+            if (nativeSpan.name !== "Pedal" && nativeSpan.name !== "LetRing") {
+                if ((affectsStart || affectsEnd) &&
+                    ((start && (start.name === "Note" || start.name === "Chord")) ||
+                     (end && (end.name === "Note" || end.name === "Chord")))) {
+                    throw new Error("Affected notes carry an unsupported " + nativeSpan.name + " spanner");
+                }
+                continue;
+            }
+            if (!affectsTrack && !affectsStart && !affectsEnd) continue;
+            if (typeof Spanner === "undefined" || nativeSpan.anchor !== Spanner.SEGMENT || nativeSpan.track !== nativeSpan.spannerTrack2) {
+                    throw new Error("Only same-track SEGMENT Pedal/LetRing can survive notation rewrite");
+            }
+            voiceInteger(nativeSpan.track, 0, curScore.nstaves * 4 - 1, "Pedal.track");
+            var metadata = null;
+            for (var j = 0; j < before.length; j++) {
+                var item = before[j];
+                if (item.name === nativeSpan.name && item.track === nativeSpan.track &&
+                    item.startTick === nativeSpan.spannerTick.ticks && item.endTick === nativeSpan.spannerTick.ticks + nativeSpan.spannerTicks.ticks) {
+                    if (metadata) throw new Error("Ambiguous duplicate Pedal interval");
+                    metadata = item;
+                }
+            }
+            if (!metadata) throw new Error("Cannot snapshot affected Pedal");
+            revisionPedalTargetAnchor(metadata, targets, touched, scoreEnd);
+            prepared.push({nativeSpan: nativeSpan, pedal: revisionPreparedPedal(metadata), metadata: metadata});
+        }
+        return {parts: parts, before: before, prepared: prepared, touched: touched};
+    }
+
+    function revisionDetachPedals(state) {
+        for (var i = 0; i < state.prepared.length; i++) removeElement(state.prepared[i].nativeSpan);
+        // Catch unexpected cascading spanner changes before touching any notes.
+        var expected = state.before.slice();
+        for (var i = 0; i < state.prepared.length; i++) {
+            var key = JSON.stringify(state.prepared[i].metadata), found = -1;
+            for (var j = 0; j < expected.length; j++) if (JSON.stringify(expected[j]) === key) {found = j; break;}
+            if (found < 0) throw new Error("Pedal snapshot removal accounting failed");
+            expected.splice(found, 1);
+        }
+        if (pedalMetadataSignature(expected) !== pedalMetadataSignature(revisionNonTieSpanners(state.parts, state.touched))) {
+            throw new Error("Detaching Pedal unexpectedly changed another spanner");
+        }
+    }
+
+    function revisionRestorePedals(state, scoreEnd) {
+        for (var i = 0; i < state.prepared.length; i++) {
+            var item = state.prepared[i], metadata = item.metadata;
+            var cursor = revisionExactPedalCursor(metadata.track, metadata.startTick);
+            if (metadata.endTick !== scoreEnd) revisionExactPedalCursor(metadata.track, metadata.endTick);
+            cursor.add(item.pedal);
+        }
+        var after = revisionNonTieSpanners(state.parts, state.touched);
+        if (pedalMetadataSignature(state.before) !== pedalMetadataSignature(after)) {
+            throw new Error("Existing non-Tie spanner metadata changed during rewrite: " + JSON.stringify({before: state.before, after: after}));
+        }
+        return {recreatedPedals: state.prepared.filter(function(item) { return item.metadata.name === "Pedal"; }).length,
+                recreatedLetRings: state.prepared.filter(function(item) { return item.metadata.name === "LetRing"; }).length,
+                nonTieSpannersUnchanged: true};
+    }
+
+    // Native LetRing insertion. Shares interval/part collision and readback
+    // helpers with Pedal. A displayed staff label alone does not create this.
+    function letRingConfigureNative(element, span, track) {
+        if (!element || element.name !== "LetRing" || element.spannerTick === undefined || element.spannerTicks === undefined ||
+            element.anchor === undefined || element.beginHookType === undefined || element.endHookType === undefined ||
+            element.lineVisible === undefined) throw new Error("The native LetRing API is incomplete");
+        if (typeof Spanner === "undefined" || Spanner.SEGMENT === undefined ||
+            typeof HookType === "undefined" || HookType.NONE === undefined || HookType.HOOK_90 === undefined) throw new Error("Required native LetRing enums are unavailable");
+        element.anchor = Spanner.SEGMENT;
+        element.spannerTick = fraction(span.startTick, division * 4);
+        element.spannerTicks = fraction(span.endTick - span.startTick, division * 4);
+        element.play = true;
+        element.visible = span.visible !== false;
+        element.lineVisible = span.visible !== false;
+        element.beginHookType = HookType.NONE;
+        element.endHookType = HookType.HOOK_90;
+        element.beginText = "let ring";
+        element.endText = "";
+        var actual = {anchor: element.anchor,
+                      startTick: element.spannerTick ? element.spannerTick.ticks : undefined,
+                      durationTicks: element.spannerTicks ? element.spannerTicks.ticks : undefined,
+                      play: element.play, visible: element.visible, lineVisible: element.lineVisible,
+                      beginHookType: element.beginHookType, endHookType: element.endHookType,
+                      beginText: element.beginText, endText: element.endText};
+        var expected = {anchor: Spanner.SEGMENT, startTick: span.startTick, durationTicks: span.endTick - span.startTick,
+                        play: true, visible: span.visible !== false, lineVisible: span.visible !== false, beginHookType: HookType.NONE,
+                        endHookType: HookType.HOOK_90, beginText: "let ring", endText: ""};
+        var diagnostics = pedalPropertyDiagnostics(actual, expected, "beforeInsertion");
+        diagnostics.deferredAttachment = {track: {actual: pedalDiagnosticValue(element.track), expectedAfterInsertion: track},
+                                          track2: {actual: pedalDiagnosticValue(element.spannerTrack2), expectedAfterInsertion: track}};
+        if (diagnostics.failedProperties.length) pedalThrowDiagnostics("Native LetRing configurable properties did not accept requested values", diagnostics);
+        return diagnostics;
+    }
+
+    function applyLetRingPlan(params) {
+        var measures, sources, parts, spans, before, noteSnapshot, sourceFingerprint, prepared = [];
+        try {
+            if (!curScore) throw new Error("No score open");
+            pedalObjectKeys(params, ["expected", "spans"], "plan");
+            pedalObjectKeys(params.expected, ["scoreId", "nstaves", "nmeasures"], "expected");
+            measures = revisionMeasures();
+            revisionExpected(params.expected, measures);
+            parts = revisionParts();
+            before = pedalNativeSpanners(parts);
+            spans = pedalValidateSpans(params.spans, curScore.nstaves, measures[measures.length - 1].endTick, parts, before.pedals);
+            if (typeof Element === "undefined" || Element.LET_RING === undefined) throw new Error("Native LetRing element type is unavailable");
+            for (var i = 0; i < spans.length; i++) {
+                var cursor = pedalNativeCursor(spans[i].staff, spans[i].startTick);
+                if (spans[i].endTick !== measures[measures.length - 1].endTick) pedalNativeCursor(spans[i].staff, spans[i].endTick);
+                var track = spans[i].staff * 4 + cursor.voice;
+                var element = newElement(Element.LET_RING);
+                var diagnostics = letRingConfigureNative(element, spans[i], track);
+                prepared.push({span: spans[i], track: track, element: element, diagnostics: diagnostics});
+            }
+            sources = revisionSources();
+            noteSnapshot = JSON.stringify(revisionTracks(sources, measures, false));
+            sourceFingerprint = revisionFingerprint(JSON.parse(noteSnapshot));
+        } catch (e) { return {error: e.toString(), diagnostics: e.pedalDiagnostics || null}; }
+
+        return executeWithUndo(function() {
+            for (var i = 0; i < prepared.length; i++) {
+                var item = prepared[i], cursor = pedalNativeCursor(item.span.staff, item.span.startTick);
+                if (cursor.voice + item.span.staff * 4 !== item.track) throw new Error("Native LetRing anchor track changed");
+                cursor.add(item.element);
+            }
+            if (JSON.stringify(revisionTracks(sources, revisionMeasures(), false)) !== noteSnapshot) throw new Error("LetRing insertion unexpectedly changed notes, ties, spelling, velocity, or rests");
+            var after = pedalNativeSpanners(parts), expectedAll = before.all.slice(), added = [];
+            for (var i = 0; i < prepared.length; i++) {
+                var item = prepared[i];
+                var candidates = after.pedals.filter(function(span) {
+                    return span.name === "LetRing" && span.staff === item.span.staff && span.startTick === item.span.startTick && span.endTick === item.span.endTick;
+                });
+                if (candidates.length !== 1) throw new Error("Native LetRing did not appear exactly once at the requested interval");
+                var actual = candidates[0];
+                var expected = {track: item.track, track2: item.track, anchor: Spanner.SEGMENT,
+                                startTick: item.span.startTick, endTick: item.span.endTick,
+                                play: true, visible: item.span.visible !== false, lineVisible: item.span.visible !== false, beginHookType: HookType.NONE,
+                                endHookType: HookType.HOOK_90, beginText: "let ring", endText: ""};
+                var diagnostics = pedalPropertyDiagnostics(actual, expected, "afterInsertion");
+                if (diagnostics.failedProperties.length) pedalThrowDiagnostics("Native LetRing changed properties on insertion", diagnostics);
+                expectedAll.push(actual);
+                added.push(actual);
+            }
+            if (pedalMetadataSignature(expectedAll) !== pedalMetadataSignature(after.all)) throw new Error("An existing native spanner changed while adding LetRing lines");
+            return {success: true, addedLetRings: spans.length, sourceFingerprint: sourceFingerprint,
+                    notesUnchanged: true, spans: added,
+                    preInsertDiagnostics: prepared.map(function(item) { return item.diagnostics; })};
+        });
+    }
+
+    // Local draft; route apply_staff_text_plan to applyStaffTextPlan(params).
+    // Requires notation-revision helpers, explicitVoiceCursor, voiceInteger,
+    // executeWithUndo. No dependency on the pedal extension.
+    // Official MuseScore v4.7.5: engraving/api/v1/{elements.h,cursor.cpp,
+    // qmlpluginapi.cpp}; engraving/dom/{stafftext.h,textbase.cpp}.
+    // Staff text is a segment annotation. Its text property is xmlText;
+    // plain labels deliberately reject markup characters. Cursor.add sets
+    // score/track/parent; do not write attachment-derived TRACK beforehand.
+
+    function staffTextObject(value, required, label) {
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(label + " must be an object");
+        var keys = Object.keys(value).sort(), expected = required.slice().sort();
+        if (JSON.stringify(keys) !== JSON.stringify(expected)) throw new Error(label + " has missing or unknown fields");
+    }
+
+    function staffTextPlainLabel(value) {
+        if (typeof value !== "string" || !value.length || value.length > 256 ||
+            value.trim() !== value || !value.trim().length || /[\u0000-\u001f\u007f<>&]/.test(value)) {
+            throw new Error("Staff text must be trimmed nonblank plain text, at most 256 characters, without markup or controls");
+        }
+        return value;
+    }
+
+    function staffTextKey(item) {
+        return JSON.stringify([item.staff, item.startTick, item.text]);
+    }
+
+    function staffTextValidateItems(items, nstaves, scoreEnd, annotations) {
+        if (!Array.isArray(items) || !items.length || items.length > 1024) throw new Error("texts must contain 1 through 1024 labels");
+        var result = [], seen = {}, existing = {};
+        for (var i = 0; i < annotations.length; i++) {
+            if (annotations[i].name === "StaffText") existing[staffTextKey(annotations[i])] = true;
+        }
+        for (var i = 0; i < items.length; i++) {
+            var item = items[i];
+            staffTextObject(item, ["staff", "startTick", "text"], "text item");
+            var staff = voiceInteger(item.staff, 0, nstaves - 1, "text.staff");
+            var tick = voiceInteger(item.startTick, 0, scoreEnd - 1, "text.startTick");
+            var value = staffTextPlainLabel(item.text), normalized = {staff: staff, startTick: tick, text: value};
+            var key = staffTextKey(normalized);
+            if (seen[key]) throw new Error("Plan repeats the same staff text at one staff/tick");
+            if (existing[key]) throw new Error("Existing duplicate staff text conflicts at staff " + staff + ", tick " + tick);
+            seen[key] = true;
+            result.push(normalized);
+        }
+        result.sort(function(a, b) { return a.staff - b.staff || a.startTick - b.startTick || (a.text < b.text ? -1 : a.text > b.text ? 1 : 0); });
+        return result;
+    }
+
+    function staffTextSnapshotSignature(items) {
+        // Preserve multiplicity, including already duplicated annotations.
+        var serialized = items.map(function(item) { return JSON.stringify(item); });
+        serialized.sort();
+        return JSON.stringify(serialized);
+    }
+
+    function staffTextAnnotationSnapshot(measures) {
+        var result = [];
+        for (var mi = 0; mi < measures.length; mi++) {
+            var measure = measures[mi];
+            for (var segment = measure.nativeMeasure.firstSegment; segment && segment.tick < measure.endTick; segment = segment.next) {
+                if (!segment.annotations || typeof segment.annotations.length !== "number") throw new Error("Native segment annotations API is unavailable");
+                for (var ai = 0; ai < segment.annotations.length; ai++) {
+                    var annotation = segment.annotations[ai];
+                    var track = annotation.track;
+                    if (typeof track !== "number" || Math.floor(track) !== track || track < 0 || track >= curScore.nstaves * 4) throw new Error("Cannot read an annotation's native track");
+                    var metadata = {name: annotation.name, staff: Math.floor(track / 4), track: track,
+                                    startTick: segment.tick, text: annotation.text, visible: annotation.visible};
+                    if (annotation.name === "StaffText") {
+                        if (typeof annotation.text !== "string" || !annotation.parent || annotation.parent.name !== "Segment" ||
+                            annotation.parent.tick !== segment.tick) throw new Error("Cannot verify a StaffText's native text/parent segment");
+                        metadata.parentTick = annotation.parent.tick;
+                    }
+                    result.push(metadata);
+                }
+            }
+        }
+        return result;
+    }
+
+    function staffTextSpannerSnapshot() {
+        if (curScore.spanners === undefined || typeof curScore.spanners.length !== "number") throw new Error("Staff text preservation checks require MuseScore 4.7+ score.spanners");
+        var result = [];
+        for (var i = 0; i < curScore.spanners.length; i++) {
+            var span = curScore.spanners[i];
+            if (!span.spannerTick || !span.spannerTicks || typeof span.spannerTick.ticks !== "number" || typeof span.spannerTicks.ticks !== "number") throw new Error("Cannot read native spanner tick fractions");
+            result.push({name: span.name, track: span.track, track2: span.spannerTrack2, anchor: span.anchor,
+                         startTick: span.spannerTick.ticks, durationTicks: span.spannerTicks.ticks,
+                         play: span.play, visible: span.visible, beginText: span.beginText,
+                         continueText: span.continueText, endText: span.endText,
+                         beginHookType: span.beginHookType, endHookType: span.endHookType, lineVisible: span.lineVisible});
+        }
+        return staffTextSnapshotSignature(result);
+    }
+
+    function staffTextNativeCursor(staff, tick) {
+        for (var voice = 0; voice < 4; voice++) {
+            var cursor = explicitVoiceCursor(staff, voice + 1, tick);
+            if (cursor.segment && cursor.tick === tick && cursor.element &&
+                (cursor.element.name === "Chord" || (cursor.element.name === "Rest" && !cursor.element.gap))) return cursor;
+        }
+        throw new Error("Staff text must start on an existing chord/rest at staff " + staff + ", tick " + tick);
+    }
+
+    function applyStaffTextPlan(params) {
+        var measures, sources, texts, annotationsBefore, spannersBefore, notesBefore, prepared = [];
+        try {
+            if (!curScore) throw new Error("No score open");
+            staffTextObject(params, ["expected", "texts"], "plan");
+            staffTextObject(params.expected, ["scoreId", "nstaves", "nmeasures"], "expected");
+            measures = revisionMeasures();
+            revisionExpected(params.expected, measures);
+            annotationsBefore = staffTextAnnotationSnapshot(measures);
+            texts = staffTextValidateItems(params.texts, curScore.nstaves, measures[measures.length - 1].endTick, annotationsBefore);
+            spannersBefore = staffTextSpannerSnapshot();
+            if (typeof Element === "undefined" || Element.STAFF_TEXT === undefined) throw new Error("Native STAFF_TEXT element type is unavailable");
+            for (var i = 0; i < texts.length; i++) {
+                var cursor = staffTextNativeCursor(texts[i].staff, texts[i].startTick);
+                var nativeText = newElement(Element.STAFF_TEXT);
+                if (!nativeText || nativeText.name !== "StaffText" || nativeText.text === undefined || nativeText.visible === undefined) throw new Error("Native StaffText API is incomplete");
+                nativeText.text = texts[i].text;
+                nativeText.visible = true;
+                if (nativeText.text !== texts[i].text || nativeText.visible !== true) throw new Error("Native StaffText did not accept the text/visibility");
+                prepared.push({item: texts[i], track: texts[i].staff * 4 + cursor.voice, element: nativeText});
+            }
+            sources = revisionSources();
+            notesBefore = JSON.stringify(revisionTracks(sources, measures, false));
+        } catch (e) { return {error: e.toString()}; }
+
+        return executeWithUndo(function() {
+            for (var i = 0; i < prepared.length; i++) {
+                var entry = prepared[i], cursor = staffTextNativeCursor(entry.item.staff, entry.item.startTick);
+                if (cursor.voice + entry.item.staff * 4 !== entry.track) throw new Error("Native staff text anchor voice changed");
+                cursor.add(entry.element);
+            }
+            var actualMeasures = revisionMeasures();
+            if (JSON.stringify(revisionTracks(sources, actualMeasures, false)) !== notesBefore) throw new Error("Staff text insertion changed notes, ties, spelling, velocities, or rests; rolled back");
+            if (staffTextSpannerSnapshot() !== spannersBefore) throw new Error("Staff text insertion changed existing spanners; rolled back");
+            var annotationsAfter = staffTextAnnotationSnapshot(actualMeasures), expectedAnnotations = annotationsBefore.slice(), added = [];
+            for (var i = 0; i < prepared.length; i++) {
+                var entry = prepared[i];
+                var candidates = annotationsAfter.filter(function(annotation) {
+                    return annotation.name === "StaffText" && annotation.staff === entry.item.staff &&
+                           annotation.startTick === entry.item.startTick && annotation.text === entry.item.text;
+                });
+                if (candidates.length !== 1) throw new Error("Native staff text was not inserted exactly once at the requested staff/tick");
+                var actual = candidates[0];
+                if (actual.track !== entry.track || actual.parentTick !== entry.item.startTick || actual.visible !== true) throw new Error("Native staff text track/parent tick/visibility did not match the requested anchor");
+                expectedAnnotations.push(actual);
+                added.push(actual);
+            }
+            if (staffTextSnapshotSignature(annotationsAfter) !== staffTextSnapshotSignature(expectedAnnotations)) throw new Error("An existing annotation changed while inserting staff text; rolled back");
+            return {success: true, addedTexts: added.length, texts: added, notesUnchanged: true,
+                    spannersUnchanged: true, annotationsUnchanged: true};
+        });
+    }
+
+    // Native tablature inspection, MuseScore 4.7 API. No mutation.
+    function tabStaffState(staffIndex) {
+        var staff = curScore.staves[staffIndex], part = staff.part;
+        var instrument = part.instrumentAtTick(fraction(0, 1));
+        var data = instrument.stringData, raw = [], open = [];
+        if (data) for (var i = 0; i < data.strings.length; i++) {
+            raw.push(data.strings[i].pitch); open.push(data.strings[i].open);
+        }
+        var transpose = staff.transpose(fraction(0, 1));
+        var chromatic = transpose.chromatic, diatonic = transpose.diatonic;
+        var channels = [];
+        for (var ci = 0; ci < instrument.channels.length; ci++) {
+            var ch = instrument.channels[ci];
+            channels.push({name: ch.name, midiProgram: ch.midiProgram, midiBank: ch.midiBank,
+                           volume: ch.volume, pan: ch.pan, chorus: ch.chorus, reverb: ch.reverb});
+        }
+        return {staff: staffIndex, partStartStaff: part.startTrack / 4, partEndStaff: part.endTrack / 4,
+            instrumentId: instrument.instrumentId, musicXmlId: instrument.musicXmlId,
+            longName: part.longName, shortName: part.shortName, partName: part.partName,
+            instrumentCount: part.instruments.length,
+            isTab: staff.isTabStaff(fraction(0, 1)), isPitched: staff.isPitchedStaff(fraction(0, 1)),
+            lines: staff.lines(fraction(0, 1)), clefType: staff.clefType(fraction(0, 1)),
+            transposeChromatic: chromatic, transposeDiatonic: diatonic,
+            rawTuning: raw, openStrings: open, effectiveTuning: raw.map(function(p) { return p + chromatic; }),
+            frets: data ? data.frets : 0, capo: staff.capo(fraction(0, 1)), channels: channels};
+    }
+
+    function tabNoteState(staves, measures) {
+        var rows = [];
+        for (var si = 0; si < staves.length; si++) {
+            var staff = staves[si];
+            for (var mi = 0; mi < measures.length; mi++) {
+                var m = measures[mi];
+                for (var segment = m.nativeMeasure.firstSegment; segment && segment.tick < m.endTick; segment = segment.next) {
+                    for (var voice = 0; voice < 4; voice++) {
+                        var chord = segment.elementAt(staff * 4 + voice);
+                        if (!chord || chord.name !== "Chord") continue;
+                        for (var ni = 0; ni < chord.notes.length; ni++) {
+                            var n = chord.notes[ni], row = revisionNote(n);
+                            row.staff = staff; row.voice = voice; row.tick = segment.tick;
+                            row.durationTicks = chord.actualDuration.ticks;
+                            row.string = n.string; row.fret = n.fret;
+                            rows.push(row);
+                        }
+                    }
+                }
+            }
+        }
+        rows.sort(function(a,b) {return a.staff-b.staff || a.voice-b.voice || a.tick-b.tick || a.pitch-b.pitch;});
+        return rows;
+    }
+
+    function readTablatureState(params) {
+        try {
+            if (!curScore) throw new Error("No score open");
+            params = params || {};
+            var staves = params.staves, seen = {};
+            if (staves === undefined) { staves = []; for (var i=0;i<curScore.nstaves;i++) staves.push(i); }
+            if (!Array.isArray(staves) || !staves.length) throw new Error("staves must be a nonempty array");
+            for (var j=0;j<staves.length;j++) {
+                voiceInteger(staves[j],0,curScore.nstaves-1,"staff");
+                if (seen[staves[j]]) throw new Error("Duplicate staff");
+                seen[staves[j]]=true;
+            }
+            var measures=revisionMeasures(), tracks=revisionTracks(revisionSources(),measures,false);
+            var state=staves.map(function(s){return tabStaffState(s);});
+            var notes=tabNoteState(staves,measures);
+            return {success:true,scoreId:BridgeState.observeScore(curScore),nstaves:curScore.nstaves,
+                    nmeasures:curScore.nmeasures,endTick:measures[measures.length-1].endTick,
+                    sourceFingerprint:revisionFingerprint(tracks),staves:state,notes:notes,
+                    tablatureFingerprint:revisionFingerprint({staves:state,notes:notes}),
+                    capabilities:{setStaffType:typeof curScore.setStaffType === "function",replaceInstrument:typeof curScore.replaceInstrument === "function"}};
+        } catch(e) { return {error:e.toString()}; }
+    }
+
+    // Explicit whole-staff TAB engraving transaction. Never edits note pitch/time.
+    function tabNoteKey(n) { return [n.staff,n.voice,n.tick,n.pitch].join(":"); }
+
+    // Bounded native attack relocation: destination must be one exact existing
+    // chord/rest of the full attack duration. Does not rewrite whole tracks.
+    function applyAttackRelocationPlan(params) {
+        var measures, sources, before, rows, expectedRows, spans, annotations, prepared = [], seen = {};
+        try {
+            measures = revisionMeasures();
+            revisionExpected(params.expected, measures);
+            sources = revisionSources();
+            before = revisionTracks(sources, measures, false);
+            if (revisionFingerprint(before) !== params.expected.sourceFingerprint) throw new Error("Score changed since relocation plan");
+            rows = revisionSoundRows(before, true);
+            expectedRows = JSON.parse(JSON.stringify(rows));
+            spans = pedalMetadataSignature(pedalNativeSpanners(revisionParts()).all.filter(function(s) { return s.name !== "Tie"; }));
+            annotations = staffTextSnapshotSignature(staffTextAnnotationSnapshot(measures));
+            if (!Array.isArray(params.moves) || !params.moves.length || params.moves.length > 32) throw new Error("Use 1 to 32 bounded attack moves");
+            for (var i = 0; i < params.moves.length; i++) {
+                var m = params.moves[i];
+                voiceInteger(m.fromStaff, 0, curScore.nstaves - 1, "fromStaff");
+                voiceInteger(m.toStaff, 0, curScore.nstaves - 1, "toStaff");
+                voiceInteger(m.voice, 0, 3, "voice");
+                voiceInteger(m.startTick, 0, measures[measures.length - 1].endTick - 1, "startTick");
+                voiceInteger(m.endTick, m.startTick + 1, measures[measures.length - 1].endTick, "endTick");
+                voiceInteger(m.pitch, 0, 127, "pitch");
+                if (m.fromStaff === m.toStaff) throw new Error("Source and destination must differ");
+                var key = [m.fromStaff,m.voice,m.startTick,m.pitch].join(":");
+                if (seen[key]) throw new Error("Duplicate moved attack");
+                seen[key] = true;
+                var match = expectedRows.filter(function(r) { return r.staff === m.fromStaff && r.voice === m.voice && r.event[0] === m.startTick && r.event[1] === m.endTick && r.event[2] === m.pitch; });
+                if (match.length !== 1) throw new Error("Missing or ambiguous moved attack");
+                var sourceTrack = before.filter(function(t) { return t.staff === m.fromStaff && t.voice === m.voice; })[0];
+                var chain = sourceTrack.events.filter(function(e) { return e.tick >= m.startTick && e.tick < m.endTick && e.notes.some(function(n) { return n.pitch === m.pitch; }); });
+                if (!chain.length || chain[0].tick !== m.startTick || chain[chain.length-1].tick + chain[chain.length-1].durationTicks !== m.endTick) throw new Error("Incomplete source tie chain");
+                for (var j = 0; j < chain.length; j++) {
+                    if (chain[j].unsupported.length) throw new Error("Source has unsupported attachment");
+                    var sn = chain[j].notes.filter(function(n) { return n.pitch === m.pitch; })[0];
+                    if (sn.tieBack !== (j > 0) || sn.tieForward !== (j + 1 < chain.length)) throw new Error("Tie leaves moved attack");
+                    var nativeNote = revisionNativeNote(m.fromStaff,m.voice,chain[j].tick,m.pitch);
+                    var ch = nativeNote.parent;
+                    for (var k=0;k<curScore.spanners.length;k++) {
+                        var sp=curScore.spanners[k];
+                        if (sp.name === "Tie") continue;
+                        if ((sp.startElement && (sp.startElement.is(nativeNote) || sp.startElement.is(ch))) ||
+                            (sp.endElement && (sp.endElement.is(nativeNote) || sp.endElement.is(ch)))) throw new Error("Moved note/chord anchors another spanner");
+                    }
+                }
+                var target = explicitVoiceCursor(m.toStaff,m.voice+1,m.startTick);
+                if (!target.segment || target.tick !== m.startTick || !target.element ||
+                    (target.element.name !== "Chord" && target.element.name !== "Rest") || target.element.actualDuration.ticks !== m.endTick-m.startTick || target.element.tuplet) throw new Error("Destination must be one exact chord/rest matching attack duration");
+                if (target.element.name === "Chord") for(var n=0;n<target.element.notes.length;n++) if(target.element.notes[n].pitch===m.pitch) throw new Error("Destination already has pitch");
+                if(target.element.name === "Rest") for(var k=0;k<curScore.spanners.length;k++) {
+                    var sp=curScore.spanners[k];
+                    if(sp.name!=="Tie" && ((sp.startElement && sp.startElement.is(target.element)) || (sp.endElement && sp.endElement.is(target.element)))) throw new Error("Destination rest anchors spanner");
+                }
+                prepared.push({move:m, chain:chain, data:chain[0].notes.filter(function(n){return n.pitch===m.pitch;})[0]});
+                match[0].staff=m.toStaff;
+            }
+        } catch(e) {return {error:e.toString()};}
+        return executeWithUndo(function() {
+            for(var i=0;i<prepared.length;i++) {
+                var p=prepared[i], m=p.move;
+                // Remove ties first, then reacquire wrappers after each mutation.
+                for(var j=0;j<p.chain.length;j++) {
+                    var n=revisionNativeNote(m.fromStaff,m.voice,p.chain[j].tick,m.pitch);
+                    if(n.tieForward) removeElement(n.tieForward);
+                }
+                for(var j=p.chain.length-1;j>=0;j--) {
+                    var e=p.chain[j], n=revisionNativeNote(m.fromStaff,m.voice,e.tick,m.pitch), ch=n.parent;
+                    if(ch.notes.length>1) removeElement(n);
+                    else {
+                        removeElement(ch);
+                        var c=explicitVoiceCursor(m.fromStaff,m.voice+1,e.tick);
+                        if(!c.segment || c.tick!==e.tick) throw new Error("Removed source anchor lost");
+                        c.setDuration(e.durationTicks,division*4); c.addRest();
+                    }
+                }
+                var c=explicitVoiceCursor(m.toStaff,m.voice+1,m.startTick);
+                if(c.element.name==="Rest") {c.setDuration(m.endTick-m.startTick,division*4); c.addNote(m.pitch,false);}
+                else {var nn=newElement(Element.NOTE);nn.pitch=m.pitch;c.add(nn);}
+                var nn=revisionNativeNote(m.toStaff,m.voice,m.startTick,m.pitch);
+                nn.tpc1=p.data.tpc1;nn.tpc2=p.data.tpc2;nn.veloType=p.data.veloType;nn.userVelocity=p.data.userVelocity;
+            }
+            var after=revisionTracks(sources,revisionMeasures(),false);
+            if(revisionReleaseSignature(revisionSoundRows(after,true))!==revisionReleaseSignature(expectedRows)) throw new Error("Relocation changed an unauthorized sounding event");
+            if(spans!==pedalMetadataSignature(pedalNativeSpanners(revisionParts()).all.filter(function(s){return s.name!=="Tie";}))) throw new Error("Relocation changed an unrelated spanner");
+            if(annotations!==staffTextSnapshotSignature(staffTextAnnotationSnapshot(revisionMeasures()))) throw new Error("Relocation changed annotations");
+            revisionExpected(params.expected,revisionMeasures());
+            return {success:true,moves:params.moves,sourceFingerprint:revisionFingerprint(after),attacksPreserved:true,spannersPreserved:true,annotationsPreserved:true};
+        });
+    }
+
+    function applyTablaturePlan(params) {
+        var measures,sources,beforeTracks,beforeStates=[],beforeSpanners,beforeTexts;
+        var beforeNotes,requested={},noteMap={},prepared=[],replacementParts={};
+        try {
+            if (!curScore) throw new Error("No score open");
+            if (typeof curScore.setStaffType !== "function") throw new Error("MuseScore 4.7 setStaffType API required");
+            pedalObjectKeys(params,["expected","staves","notes"],"plan");
+            measures=revisionMeasures(); revisionExpected(params.expected,measures);
+            sources=revisionSources(); beforeTracks=revisionTracks(sources,measures,false);
+            if (params.expected.sourceFingerprint !== revisionFingerprint(beforeTracks)) throw new Error("All-score fingerprint changed; read and plan again");
+            if (!Array.isArray(params.staves)||!params.staves.length||!Array.isArray(params.notes)) throw new Error("Nonempty staves and notes arrays required");
+            for (var si=0;si<curScore.nstaves;si++) beforeStates.push(tabStaffState(si));
+            for (var pi=0;pi<params.staves.length;pi++) {
+                var request=params.staves[pi], staff=voiceInteger(request.staff,0,curScore.nstaves-1,"staff");
+                if(requested[staff]) throw new Error("Duplicate target staff");
+                if(request.staffTypeId!==6&&request.staffTypeId!==7) throw new Error("Only six-string common/full TAB presets are supported");
+                var fields=["staff","staffTypeId","expectedInstrumentId","expectedRawTuning","expectedTransposeChromatic","expectedEffectiveTuning"];
+                if(request.replaceInstrumentId!==undefined) fields.push("replaceInstrumentId");
+                pedalObjectKeys(request,fields,"staff request");
+                var old=beforeStates[staff];
+                if(old.instrumentId!==request.expectedInstrumentId || old.transposeChromatic!==request.expectedTransposeChromatic || JSON.stringify(old.rawTuning)!==JSON.stringify(request.expectedRawTuning)) throw new Error("Instrument or string tuning changed on staff "+staff);
+                if(old.instrumentCount!==1) throw new Error("Instrument changes need a separate fingering plan");
+                if(old.capo.active) throw new Error("Active capo needs a separate fingering plan");
+                if(request.replaceInstrumentId!==undefined) {
+                    if(request.replaceInstrumentId!=="guitar-nylon") throw new Error("Calibration currently only supports the standard non-transposing nylon guitar template");
+                    if(typeof curScore.replaceInstrument!=="function") throw new Error("replaceInstrument API required");
+                    replacementParts[old.partStartStaff]=true;
+                } else if(JSON.stringify(old.effectiveTuning)!==JSON.stringify(request.expectedEffectiveTuning)) throw new Error("Effective tuning is inconsistent without instrument calibration");
+                if(!Array.isArray(request.expectedEffectiveTuning)||request.expectedEffectiveTuning.length!==6) throw new Error("Six explicit effective tuning pitches required");
+                for(var ti=0;ti<6;ti++) voiceInteger(request.expectedEffectiveTuning[ti],0,127,"effective tuning pitch");
+                requested[staff]=request;
+            }
+            // Replacing one instrument changes every staff in that part. All must be explicit targets.
+            for(var bs=0;bs<beforeStates.length;bs++) if(replacementParts[beforeStates[bs].partStartStaff]&&!requested[bs]) throw new Error("Instrument calibration requires all staves in its part as targets");
+            var staves=Object.keys(requested).map(function(k){return Number(k);}).sort(function(a,b){return a-b;});
+            beforeNotes=tabNoteState(staves,measures);
+            if(params.notes.length!==beforeNotes.length) throw new Error("Plan must cover every target notehead, including tied continuations");
+            var nativeByKey={};
+            for(var bn=0;bn<beforeNotes.length;bn++) {
+                var oldNote=beforeNotes[bn], oldKey=tabNoteKey(oldNote);
+                if(nativeByKey[oldKey]) throw new Error("Ambiguous unison note");
+                nativeByKey[oldKey]=oldNote;
+            }
+            var stringUse={};
+            for(var ni=0;ni<params.notes.length;ni++) {
+                var n=params.notes[ni]; pedalObjectKeys(n,["staff","voice","tick","pitch","string","fret"],"note fingering");
+                voiceInteger(n.staff,0,curScore.nstaves-1,"note.staff");voiceInteger(n.voice,0,3,"note.voice");
+                voiceInteger(n.tick,0,params.expected.endTick-1,"note.tick");voiceInteger(n.pitch,0,127,"note.pitch");
+                voiceInteger(n.string,0,5,"note.string");voiceInteger(n.fret,0,24,"note.fret");
+                var key=tabNoteKey(n), current=nativeByKey[key], staffRequest=requested[n.staff];
+                if(!current||!staffRequest||noteMap[key]) throw new Error("Unknown or duplicate target note "+key);
+                var frets=staffRequest.replaceInstrumentId?19:beforeStates[n.staff].frets;
+                if(n.fret>frets) throw new Error("Fret exceeds native instrument range at "+key);
+                if(staffRequest.expectedEffectiveTuning[5-n.string]+n.fret!==n.pitch) throw new Error("Fingering changes pitch at "+key);
+                var stringKey=[n.staff,n.tick,n.string].join(":");
+                if(stringUse[stringKey]) throw new Error("Two simultaneous notes occupy the same string at "+stringKey);
+                stringUse[stringKey]=true;noteMap[key]=n;
+                var nativeNote=revisionNativeNote(n.staff,n.voice,n.tick,n.pitch);
+                if(nativeNote.tuning) throw new Error("Microtonal notes require a separate plan");
+                prepared.push({note:nativeNote,desired:n});
+            }
+            for(var oi=0;oi<beforeNotes.length;oi++) {
+                var oldNote=beforeNotes[oi], now=noteMap[tabNoteKey(oldNote)];
+                if(oldNote.tieForward) {
+                    var next=noteMap[[Math.floor(oldNote.tieForwardTrack/4),oldNote.tieForwardTrack%4,oldNote.tieForwardTick,oldNote.pitch].join(":")];
+                    if(!next||next.string!==now.string||next.fret!==now.fret) throw new Error("A tie chain changes string/fret");
+                }
+            }
+            // Check staff type/tuning/capo throughout the score before touching it.
+            for(var sj=0;sj<staves.length;sj++) for(var mi=0;mi<measures.length;mi++) {
+                var sidx=staves[sj], st=curScore.staves[sidx], frac=fraction(measures[mi].startTick,division*4);
+                if(st.capo(frac).active) throw new Error("A later capo change is unsupported");
+                if(st.transpose(frac).chromatic!==beforeStates[sidx].transposeChromatic) throw new Error("A later transposition change is unsupported");
+                if(st.isTabStaff(frac)!==beforeStates[sidx].isTab||st.lines(frac)!==beforeStates[sidx].lines) throw new Error("A staff-type change is unsupported");
+            }
+            var spans=revisionNonTieSpanners(revisionParts(),{});
+            for(var sp=0;sp<spans.length;sp++) if(spans[sp].name==="Ottava"&&(requested[Math.floor(spans[sp].track/4)]||requested[Math.floor(spans[sp].track2/4)])) throw new Error("Ottava transposition requires separate fretting verification");
+            beforeSpanners=JSON.stringify(spans);
+            beforeTexts=staffTextSnapshotSignature(staffTextAnnotationSnapshot(measures));
+        } catch(e) { return {error:e.toString()}; }
+        return executeWithUndo(function() {
+            var replaced={};
+            for(var si=0;si<params.staves.length;si++) {
+                var request=params.staves[si], staff=request.staff, old=beforeStates[staff];
+                if(request.replaceInstrumentId&&!replaced[old.partStartStaff]) {
+                    var part=curScore.staves[staff].part;
+                    curScore.replaceInstrument(part,request.replaceInstrumentId);
+                    curScore.setInstrumentName(part,fraction(0,1),old.longName);
+                    curScore.setInstrumentAbbreviature(part,fraction(0,1),old.shortName);
+                    var channels=part.instrumentAtTick(fraction(0,1)).channels;
+                    if(channels.length!==old.channels.length) throw new Error("Template channel count differs; calibration rolled back");
+                    for(var ci=0;ci<channels.length;ci++) {
+                        if(channels[ci].name!==old.channels[ci].name) throw new Error("Template channel names differ; calibration rolled back");
+                        channels[ci].midiProgram=old.channels[ci].midiProgram;channels[ci].midiBank=old.channels[ci].midiBank;
+                        // These change only the newly substituted Instrument. Undo restores the untouched old Instrument.
+                        channels[ci].volume=old.channels[ci].volume;channels[ci].pan=old.channels[ci].pan;
+                        channels[ci].chorus=old.channels[ci].chorus;channels[ci].reverb=old.channels[ci].reverb;
+                    }
+                    replaced[old.partStartStaff]=true;
+                }
+            }
+            for(var tsi=0;tsi<params.staves.length;tsi++) {
+                var r=params.staves[tsi];curScore.setStaffType(curScore.staves[r.staff],r.staffTypeId);
+            }
+            for(var pn=0;pn<prepared.length;pn++) {prepared[pn].note.string=prepared[pn].desired.string;prepared[pn].note.fret=prepared[pn].desired.fret;}
+            curScore.doLayout(fraction(0,1),fraction(params.expected.endTick,division*4));
+            revisionExpected(params.expected,revisionMeasures());
+            if(JSON.stringify(revisionTracks(sources,revisionMeasures(),false))!==JSON.stringify(beforeTracks)) throw new Error("Notes, timing, spelling, ties, velocities or rests changed; TAB conversion rolled back");
+            if(JSON.stringify(revisionNonTieSpanners(revisionParts(),{}))!==beforeSpanners) throw new Error("A non-tie spanner changed; TAB conversion rolled back");
+            if(staffTextSnapshotSignature(staffTextAnnotationSnapshot(revisionMeasures()))!==beforeTexts) throw new Error("Staff text changed; TAB conversion rolled back");
+            for(var vi=0;vi<prepared.length;vi++) if(prepared[vi].note.string!==prepared[vi].desired.string||prepared[vi].note.fret!==prepared[vi].desired.fret) throw new Error("MuseScore revised explicit fingering; conversion rolled back");
+            var after=[];
+            for(var fs=0;fs<curScore.nstaves;fs++) {
+                var current=tabStaffState(fs), req=requested[fs];
+                if(req) {
+                    if(!current.isTab||current.lines!==6||JSON.stringify(current.effectiveTuning)!==JSON.stringify(req.expectedEffectiveTuning)) throw new Error("TAB type/tuning did not take effect");
+                    if(current.longName!==beforeStates[fs].longName||current.shortName!==beforeStates[fs].shortName||JSON.stringify(current.channels)!==JSON.stringify(beforeStates[fs].channels)) throw new Error("Instrument names or channel settings changed");
+                    after.push(current);
+                } else if(JSON.stringify(current)!==JSON.stringify(beforeStates[fs])) throw new Error("An unrelated staff changed");
+            }
+            return {success:true,staves:after,noteheads:prepared.length,sourceFingerprint:revisionFingerprint(beforeTracks),message:"Six-string TAB type and all explicit fingerings applied natively in one undo command; musical notes and spanners preserved"};
+        });
+    }
+
+
+    // END PRESENT NOTATION REVISION
 
     function openDockAfterPageInit() {
         if (curScore && !addPluginToDock()) {
