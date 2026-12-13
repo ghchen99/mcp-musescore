@@ -1,0 +1,17 @@
+{
+  "uri": "action://extensions/mcp-autostart",
+  "type": "macros",
+  "title": "MCP panel on score open",
+  "description": "Shows the MCP controls when a score opens. Start the connection from the panel.",
+  "version": "1.1",
+  "apiversion": 2,
+  "ui_context": "Any",
+  "actions": [
+    {
+      "code": "main",
+      "path": "main.js",
+      "show_on_appmenu": false,
+      "show_on_toolbar": false
+    }
+  ]
+}

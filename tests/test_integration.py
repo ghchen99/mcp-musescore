@@ -12,6 +12,7 @@ from fastmcp import Client
 from mock_musescore import MockMuseScore, MockScore, demo_score, running_mock
 
 import server
+from src.client import MuseScoreClient
 from src.mscz import ScoreFile
 
 QUARTER = {"numerator": 1, "denominator": 4}
@@ -44,23 +45,19 @@ def patterned_score(*patterns):
 
 
 def run_with_mock(scenario, score=None):
-    """Run a test scenario against the mock plugin.
-
-    Runs `scenario(mcp_client, mock)` with server.client pointed at a mock
-    plugin.
-    """
+    """Keep upstream tool behavior covered against the original plugin protocol."""
 
     async def runner():
-        original_uri = server.client.uri
         async with running_mock(score) as mock:
-            server.client.uri = mock.uri
-            server.client.websocket = None
+            legacy_client = MuseScoreClient()
+            legacy_client.uri = mock.uri
             try:
-                async with Client(server.mcp) as mcp_client:
+                async with Client(
+                    server.create_server(legacy_client)
+                ) as mcp_client:
                     await scenario(mcp_client, mock)
             finally:
-                await server.client.close()
-                server.client.uri = original_uri
+                await legacy_client.close()
 
     asyncio.run(runner())
 

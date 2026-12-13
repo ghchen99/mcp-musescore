@@ -1,71 +1,32 @@
 # Architecture and connection model
 
 ```text
-Claude Code / Codex / another MCP client
-                 │ MCP stdio
-                 ▼
-server.py ─ FastMCP("MuseScore Assistant")
-                 │ src/tools/*
-                 ▼
-MuseScoreClient ─ WebSocket ws://localhost:8765
-                 │ JSON actions
-                 ▼
-musescore-mcp-websocket.qml ─ MuseScore plugin API
-                 ▼
-open score in MuseScore Studio
+MCP host → stdio → server.py → MultiMuseScoreClient → /client
+                                                          ↘
+                                                127.0.0.1:8766
+                                                          ↗
+MuseScore windows → musescore-mcp-multi.qml → /plugin
 ```
 
-## Components
+## Startup
 
-- `server.py` creates the FastMCP server and registers the public Python tools.
-- `src/tools/` translates typed MCP calls into camelCase JSON actions.
-- `src/client/websocket_client.py` owns the localhost WebSocket connection and retries once after a stale socket.
-- `musescore-mcp-websocket.qml` runs inside MuseScore and exposes a WebSocket server on port 8765.
-- `src/utils/lilypond_converter.py` converts score analysis/selection data into LilyPond text for supported read paths.
+1. Enable **MuseScore MCP (multi-score)** and **MCP panel on score open** in Home → Plugins.
+2. Open a score and click **启动桥接** in the **MCP** tab next to Properties, Layout and Palettes. Repeat in each window that should be connected.
+3. Call `list_musescore_instances` through the stdio server. This can start the broker. Allow time for the plugin to reconnect.
+4. Select the instance with `select_musescore_instance`, then verify it with `ping_musescore` and `get_score`.
 
-## Startup order
+Closing the tab leaves the bridge running. Reopen it from **Plugins → MuseScore MCP (multi-score)**. Click **停止** to disconnect that window.
 
-1. Start MuseScore Studio and open a score.
-2. Enable the plugin once in MuseScore's plugin manager.
-3. Run `Plugins > musescore-mcp-websocket`.
-4. Let the MCP client launch `server.py` over stdio, or run the skill's start script manually.
-5. Call `ping_musescore` before using a score tool.
+## Routing
 
-The Python backend is not the WebSocket server. The QML plugin is the process that listens on port 8765. Starting only `server.py` cannot make MuseScore reachable.
+- `src/client/multi_client.py` keeps instance and document IDs for the session. A read with an explicit instance ID leaves the selected editing target unchanged.
+- `src/bridge/broker.py` tracks plugin connections. Each request carries a correlation ID. Commands for one window execute serially.
+- The plugin checks the expected document ID before dispatching an action. Its source is `musescore-mcp-websocket.qml`. Windows installation uses the name `musescore-mcp-multi.qml` alongside `MuseScoreBridgeState.js` and `mcp-dock-panel.qml`.
+- Upstream tools unwrap the plugin response. Some local tools expose the original `status` and `result` envelope. Check both top-level and nested errors.
+- `src/client/websocket_client.py` also supports the direct transport used by the upstream regression tests.
 
-## Wire format
+## Diagnostics
 
-The Python client sends:
-
-```json
-{"action": "ping", "params": {}}
-```
-
-The QML plugin replies with a success envelope:
-
-```json
-{"status": "success", "result": "pong"}
-```
-
-Errors use:
-
-```json
-{"status": "error", "message": "..."}
-```
-
-A command the plugin refuses comes back as `{"status": "success", "result": {"error": "..."}}`. Every tool unwraps the envelope: on success it returns `result` (or, for `get_score` and the navigation tools, LilyPond text), and on either kind of error it raises an MCP tool error with the plugin's message. `ping_musescore` checks for the bare `pong` and returns `{"success": true, "message": "pong"}`.
-
-## Files and versions
-
-- Plugin source: `musescore-mcp-websocket.qml`.
-- Python entry point: `server.py`.
-- Dependency declaration: `pyproject.toml`, with the exact versions in `uv.lock`. `requirements.txt` is generated from `uv.lock` for setups without uv.
-- The current source imports `fastmcp` (standalone FastMCP 4, declared as `fastmcp>=4.1,<5` in `pyproject.toml`).
-- Supported MuseScore versions: 4.7 or newer. MuseScore 3 is not supported. CI runs the full test suite on MuseScore 4.7.0 and on the latest release; this integration was first verified with MuseScore Studio 4.7.4 on macOS.
-
-## Failure diagnosis
-
-- `Not connected to MuseScore`: the plugin is not running, the port is unavailable, or MuseScore closed/reloaded the plugin.
-- `Unknown command`: the requested action is not in the QML dispatcher or is using the wrong camelCase spelling.
-- Empty or stale score data: refresh the plugin/cursor state and call `get_score` again.
-- Python import failure: inspect the venv and the installed MCP version; the unpinned upstream requirement may have selected an incompatible major version.
+- For an empty listing, check the MCP tab in the intended window and inspect `.runtime/broker.log`. Run the skill’s check script after the broker starts.
+- After a disconnect or document change, list and select again. If an edit outcome is unknown, read the affected passage before taking further action.
+- For unknown commands, verify that the server and installed QML files came from the same checkout. Restart MuseScore after updating the plugins and restart the MCP host after changing Python code.

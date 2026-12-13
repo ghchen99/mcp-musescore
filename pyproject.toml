@@ -23,6 +23,7 @@ dependencies = [
     "pillow>=11",
     "pydantic>=2.12",
     "pypdfium2>=4.30",
+    "pywin32>=308; sys_platform == 'win32'",
     "websockets>=14",
 ]
 
@@ -58,6 +59,10 @@ branch = true
 # never lower it: that way the coverage can only improve.
 fail_under = 86
 show_missing = true
+
+# Map the Windows-only distribution even when checking on another platform.
+[tool.deptry.package_module_name_map]
+pywin32 = ["pythoncom", "win32com"]
 
 # Linter and formatter settings (Ruff).
 

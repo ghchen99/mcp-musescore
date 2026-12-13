@@ -34,4 +34,4 @@ The upstream README documents `fastmcp dev inspector server.py` and `fastmcp ins
 
 ## Verification script
 
-`check-mcp-musescore.sh`/`.ps1` compiles the Python package, imports `server.py`, and sends a real `ping` WebSocket action to port 8765. It fails when MuseScore or the plugin is not reachable.
+`check-mcp-musescore.sh`/`.ps1` compiles the Python package, imports `server.py`, and pings every registered instance on the running broker. Call `list_musescore_instances` first to start the broker. Set `MCP_MUSESCORE_PORT` to probe a test broker on a different port.

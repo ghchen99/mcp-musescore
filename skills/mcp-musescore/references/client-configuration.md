@@ -60,7 +60,7 @@ Add this object under `mcpServers` in the Claude Desktop configuration, adapting
 }
 ```
 
-The server is stdio. Do not configure `ws://localhost:8765` as the MCP endpoint; that port belongs to the MuseScore plugin and is not an MCP transport.
+Use stdio for the MCP endpoint. Port 8766 is reserved for the local broker that connects the server and the plugins.
 
 ## Other MCP clients
 

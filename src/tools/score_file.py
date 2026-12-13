@@ -237,7 +237,7 @@ async def reopen_in_place(
         "reopened": False,
         "next_step": (
             f"MuseScore did not reopen {path} where the plugin can reach it. In MuseScore, close any score "
-            f"without saving, open {path} (File > Open Recent) and run Plugins > MuseScore API Server again."
+            f"without saving, open {path} (File > Open Recent) and start the bridge in the MCP tab. List and select the reopened instance."
         ),
     }
 

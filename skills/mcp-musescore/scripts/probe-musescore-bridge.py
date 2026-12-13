@@ -1,34 +1,36 @@
 #!/usr/bin/env python3
-"""Send one real ping through the MuseScore plugin WebSocket."""
+"""Ping every connected score through the multi-score broker."""
 
 import asyncio
-import json
 import os
 import sys
+from pathlib import Path
 
-import websockets
+# The skill can be installed separately from its configured checkout.
+sys.path.insert(0, os.environ.get("MCP_MUSESCORE_DIR") or str(Path.cwd()))
+from src.client.multi_client import MultiMuseScoreClient
 
 
 async def main() -> None:
-    """Ping the plugin and check that it answers "pong".
-
-    The plugin's address comes from MCP_MUSESCORE_HOST and MCP_MUSESCORE_PORT
-    (default localhost:8765).
-
-    Raises:
-        RuntimeError: If the plugin's reply is not a successful "pong".
-    """
-    host = os.environ.get("MCP_MUSESCORE_HOST", "localhost")
-    port = int(os.environ.get("MCP_MUSESCORE_PORT", "8765"))
-    uri = f"ws://{host}:{port}"
-    async with websockets.connect(uri) as websocket:
-        await websocket.send(json.dumps({"action": "ping", "params": {}}))
-        response = json.loads(await websocket.recv())
-    if response.get("status") != "success" or response.get("result") != "pong":
-        raise RuntimeError(
-            f"Unexpected MuseScore bridge response: {response!r}"
-        )
-    print(f"MuseScore bridge OK: {uri}")
+    """Verify broker discovery and a read-only round trip for each instance."""
+    port = int(os.environ.get("MCP_MUSESCORE_PORT", "8766"))
+    client = MultiMuseScoreClient(port, autostart=False)
+    listing = await client.list_instances()
+    if "error" in listing:
+        raise RuntimeError(listing["error"])
+    if not listing["instances"]:
+        raise RuntimeError("Open a score and start its bridge in the MCP tab.")
+    for instance in listing["instances"]:
+        target = instance["instance_id"]
+        response = await client.send_command("ping", instance_id=target)
+        if (
+            response.get("status") != "success"
+            or response.get("result") != "pong"
+        ):
+            raise RuntimeError(
+                f"Unexpected response from {target}: {response!r}"
+            )
+        print(f"MuseScore bridge OK: {target}")
 
 
 if __name__ == "__main__":

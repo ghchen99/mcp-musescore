@@ -2,15 +2,25 @@
 
 This reference describes the tools currently registered by `server.py` and the JSON actions sent to the MuseScore QML plugin. Use the Python function names when calling MCP. Use the camelCase action names only inside `processSequence`.
 
-The server currently registers 73 public tools.
+The server currently registers 108 public tools.
 
 Bars are named as printed in the score, the way the user names them: pass the number the user says, as an int or a string. A pickup bar is bar 0. A number printed on two bars (a split bar, or a section that counts from 1 again) is `"12a"` and `"12b"`; a bare `12` is then refused with a question to ask the user. A bar that isn't printed (e.g. 10 after `number_bars_as_played` jumps from 8 to 17) is refused with the score's numbering. Replies, errors and suggested tool calls use printed bars too. The `int` measure parameters below take such a bar.
+
+## Multiple windows and native notation
+
+Open a score and click **启动桥接** on the **MCP** tab next to Properties, Layout and Palettes. Each new window has its own bridge. Closing the tab keeps the bridge connected. Use **Plugins → MuseScore MCP (multi-score)** to show it again.
+
+- Call `list_musescore_instances`, then `select_musescore_instance` with the exact instance ID. Select again after reopening or replacing a score. Use `get_score(instance_id=..., format="json")` to read another score without changing the edit target.
+- `create_score` and `open_score` launch a window. When `ready` is false, start the bridge there and list instances again. Check the document with `get_score_file_info`. Use `save_score` for native scores or `save_score_copy` for a clean MSCZ copy. `export_score` accepts an optional instance ID. The same export directory policy applies to all formats.
+- Use `get_voice_content` before `create_voice`, `clear_voice`, `add_voice_note`, `add_voice_rest` or `exchange_voices`. These six tools use voice slots 1–4 and measure positions starting at 1, including the pickup. A write replaces the contents at the specified position.
+- Use `read_notation_events` before `apply_notation_plan`, `arrange_notation_parts` or `finish_notation_layout`. These plans use zero-based voices and staff indices. Keep the document identity and fingerprint returned by the read. Use `apply_pedal_plan`, `apply_let_ring_plan` and `apply_staff_text_plan` for their respective markings.
+- Read `read_tablature_state` before using `apply_tablature_plan` or `apply_attack_relocation_plan`. Review edits before saving. The local commands run individually outside the sequence tool.
 
 ## Connection and score inspection
 
 | MCP tool | Parameters | What it does |
 |---|---|---|
-| `connect_to_musescore` | none | Opens the WebSocket client connection to `ws://localhost:8765`. Returns `{success: bool}`. |
+| `connect_to_musescore` | none | Ensures the local broker is available on port 8766. Use `list_musescore_instances` to check for connected scores. |
 | `ping_musescore` | none | Sends the `ping` action. A healthy plugin returns `pong`. |
 | `get_score` | `start_measure` (default: the first bar), `end_measure: int \| None = None`, `staves: list[int] \| None = None`, `format: "lilypond" \| "json" = "lilypond"` | Reads a window of the score (16 bars by default) as LilyPond with a `% bar N` comment (the bar as printed) at every barline, or as the raw JSON analysis. The header lists the score's bars, e.g. `Bars: 0-64`; page through long scores with `start_measure`, and read only some staves of large scores with `staves`. |
 | `render` | `page: int \| None = None`, `measures: str \| None = None` (e.g. `"49-62"`, as printed) | The score as MuseScore engraves it, as a PNG image: what `get_score` cannot show, such as overlapping chord symbols, marker placement, breaks and spacing. `page` gives a whole page; `measures` crops those bars from their page at higher detail, with everything attached to them, as they stand on their systems (the other bars of those systems are left blank). Bars inside a multi-measure rest are refused. Render again after a change to check it. |

@@ -40,9 +40,20 @@ def test_export_traversal_refused(tmp_path, monkeypatch):
 
 def test_export_symlink_refused(tmp_path, monkeypatch):
     (tmp_path / "ok").mkdir()
-    (tmp_path / "ok" / "l.pdf").symlink_to(tmp_path / "x.pdf")
+    link = tmp_path / "ok" / "l.pdf"
+    try:
+        link.symlink_to(tmp_path / "x.pdf")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        # Windows may deny symlink creation. Simulate only this path so
+        # the actual export policy and MCP error propagation still run.
+        original = type(link).is_symlink
+        monkeypatch.setattr(
+            type(link), "is_symlink", lambda p: p == link or original(p)
+        )
     with pytest.raises(ToolError, match="symbolic"):
-        export(tmp_path, monkeypatch, tmp_path / "ok" / "l.pdf")
+        export(tmp_path, monkeypatch, link)
 
 
 def test_existing_png_pages_refused(tmp_path, monkeypatch):

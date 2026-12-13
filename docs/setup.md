@@ -10,26 +10,13 @@
 
 ## Setup
 
-### 1. Install the MuseScore Plugin
+### 1. Install this branch
 
-Put the QML plugin in your MuseScore plugins directory:
+Use the [multi-score installation guide](multi-score.md) from this checkout. On Windows, run `uv sync --frozen` and `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-windows.ps1`. The installer copies the QML controller, dock component, shared JavaScript and score-open hook.
 
-**macOS**: `~/Documents/MuseScore4/Plugins/musescore-mcp-websocket.qml`
-**Windows**: `%USERPROFILE%\Documents\MuseScore4\Plugins\musescore-mcp-websocket.qml`
-**Linux**: `~/Documents/MuseScore4/Plugins/musescore-mcp-websocket.qml` (see [Ubuntu](#ubuntu) for Snap/Flatpak installs)
+### 2. Enable the two entries
 
-If you work from a clone of this repository, a symlink keeps the plugin up to date when you pull (macOS/Linux):
-
-```bash
-ln -sfn "$PWD/musescore-mcp-websocket.qml" ~/Documents/MuseScore4/Plugins/musescore-mcp-websocket.qml
-```
-
-### 2. Enable the Plugin in MuseScore
-
-1. Open MuseScore
-2. Go to **Plugins → Plugin Manager**
-3. Find **MuseScore API Server** and check the box to enable it
-4. Click **OK**
+In **Home → Plugins**, check **MuseScore MCP (multi-score)** and **MCP panel on score open**. See the [hook configuration](../autostart/README.md) for manual installation. The dock depends on the MuseScore 4.7.8 UI and has been tested on Windows.
 
 ### 3. Configure Claude Desktop (with `uv`)
 
@@ -140,11 +127,13 @@ These steps were tested on Ubuntu with the MuseScore Studio 4.7 AppImage.
 
    The plugins folder is `~/Documents/MuseScore4/Plugins`. If you installed MuseScore with Snap or Flatpak, it may be elsewhere: check **Edit → Preferences → Folders → Plugins**, and use that folder in the symlink command of step 1.
 
-2. **Plugin**: link it from your clone, then enable it as in step 2:
+2. Link all three plugin files from your checkout and follow the [manual hook instructions](../autostart/README.md). The dock has only been verified on Windows.
 
    ```bash
    mkdir -p ~/Documents/MuseScore4/Plugins
-   ln -sfn "$PWD/musescore-mcp-websocket.qml" ~/Documents/MuseScore4/Plugins/musescore-mcp-websocket.qml
+   ln -sfn "$PWD/musescore-mcp-websocket.qml" ~/Documents/MuseScore4/Plugins/musescore-mcp-multi.qml
+   ln -sfn "$PWD/MuseScoreBridgeState.js" ~/Documents/MuseScore4/Plugins/MuseScoreBridgeState.js
+   ln -sfn "$PWD/mcp-dock-panel.qml" ~/Documents/MuseScore4/Plugins/mcp-dock-panel.qml
    ```
 
 3. **uv**: the install script from step 3, or the snap:
@@ -163,16 +152,15 @@ These steps were tested on Ubuntu with the MuseScore Studio 4.7 AppImage.
 
 ### Order of Operations
 
-1. **Start MuseScore first** with a score open
-2. **Run the MuseScore plugin**: Go to **Plugins → MuseScore API Server**
-   - You should see console output: `"Starting MuseScore API Server on port 8765"`
-3. **Then start the Python MCP server** or restart Claude Desktop
+1. Open a score and click **启动桥接** in the **MCP** tab in the left sidebar.
+2. Call `list_musescore_instances` to start the local broker on port 8766 and discover scores.
+3. Use `select_musescore_instance` to choose the editing target.
 
 ### After updating
 
 Both halves load their code once, at startup:
 
-- **Plugin changes** (`musescore-mcp-websocket.qml`): restart MuseScore, then run **Plugins → MuseScore API Server** again.
+- **Plugin changes** (`musescore-mcp-websocket.qml`): update the installed copies, restart MuseScore, open a score and click **启动桥接** on the **MCP** tab.
 - **Server changes** (`server.py`, `src/`): quit Claude Desktop completely (File → Quit, not just closing the window; on Linux it may keep running in the tray) and start it again, then open a new chat so it fetches the new tool list.
 
 ## Sample Music
