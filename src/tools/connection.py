@@ -40,8 +40,29 @@ def setup_connection_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
             through.
     """
 
+    if hasattr(client, "list_instances"):
+
+        @mcp.tool(
+            description="List connected MuseScore instances and their open scores. Starts the local broker if necessary.",
+            tags={"connection"},
+            annotations={"readOnlyHint": True},
+        )
+        async def list_musescore_instances():
+            return await client.list_instances()
+
+        @mcp.tool(
+            description="Choose the MuseScore instance/document that subsequent score and editing tools will use. Use an ID from list_musescore_instances.",
+            tags={"connection"},
+        )
+        async def select_musescore_instance(
+            instance_id: Annotated[
+                str, "Exact instance_id returned by list_musescore_instances"
+            ],
+        ):
+            return await client.select_instance(instance_id)
+
     @mcp.tool(
-        description="Connect to the MuseScore WebSocket API.",
+        description="Connect to the local MuseScore broker, then list and select an instance.",
         tags={"connection"},
     )
     async def connect_to_musescore():
@@ -87,8 +108,19 @@ def setup_connection_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
             Literal["lilypond", "json"],
             '"lilypond" for compact notation text, "json" for the raw analysis',
         ] = "lilypond",
+        instance_id: Annotated[
+            Optional[str],
+            "Read this instance without changing the selected editing target",
+        ] = None,
     ):
-        bars = await bar_numbers(client)
+        target = client
+        if instance_id is not None:
+            if not hasattr(client, "for_instance"):
+                raise ToolError(
+                    "This transport does not support instance selection"
+                )
+            target = await client.for_instance(instance_id)
+        bars = await bar_numbers(target)
         first = 1 if start_measure is None else bars.position(start_measure)
         if end_measure is None:
             last = min(first + GET_SCORE_WINDOW - 1, len(bars.labels))
@@ -98,7 +130,7 @@ def setup_connection_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
         if staves:
             params["staves"] = staves
 
-        result = await client.request("getScore", params)
+        result = await target.request("getScore", params)
         if not isinstance(result.get("analysis"), dict):
             raise ToolError("MuseScore sent no score analysis")
 

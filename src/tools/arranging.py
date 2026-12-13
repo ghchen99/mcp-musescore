@@ -9,6 +9,9 @@ from fastmcp.exceptions import ToolError
 
 from ..bars import BAR_HELP, Bar, bar_numbers, send
 from ..client import MuseScoreClient
+from ..client.multi_client import MultiMuseScoreClient
+from ..files.saving import EXPORT_FORMATS as STAGED_FORMATS
+from ..files.saving import ScoreFiles
 from .formatting import END_BEAT_HELP, bar_range, beat_params
 
 EXPORT_FORMATS = {
@@ -242,6 +245,10 @@ def setup_arranging_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
             str, "Absolute path of the file to write, e.g. /home/me/Kyrie.pdf"
         ],
         overwrite: Annotated[bool, "Replace a file already there"] = False,
+        instance_id: Annotated[
+            Optional[str],
+            "Export this instance without changing the selected editing target",
+        ] = None,
     ):
         target = Path(path).expanduser()
         if not target.is_absolute():
@@ -285,7 +292,24 @@ def setup_arranging_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
             )
         if not target.parent.is_dir():
             raise ToolError(f"The folder {target.parent} does not exist")
-        result = await client.request("exportScore", {"path": str(target)})
+        # Keep the upstream destination checks for every format. The broker
+        # can additionally verify document identity and stage single-file exports.
+        source = client
+        if isinstance(client, MultiMuseScoreClient):
+            if instance_id is not None:
+                source = await client.for_instance(instance_id)
+            if target.suffix.lower() in STAGED_FORMATS:
+                result = await ScoreFiles(source).export_score(
+                    str(target), overwrite=overwrite
+                )
+                if "error" in result:
+                    raise ToolError(result["error"])
+                return {**result, "files": [str(target)]}
+        elif instance_id is not None:
+            raise ToolError(
+                "This transport does not support instance selection"
+            )
+        result = await source.request("exportScore", {"path": str(target)})
         # PNG and SVG are written one file per page (name-1.png, ...)
         written = sorted(
             str(p)

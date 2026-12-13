@@ -15,6 +15,10 @@ ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = (ROOT / "musescore-mcp-websocket.qml").read_text(encoding="utf-8")
 
 MOCK_GAPS = {
+    # Local broker commands are covered by the QML and broker tests.
+    "getFileInfo",
+    "saveCurrentScore",
+    "writeScoreFile",
     "addTuplet",
     "addSlur",
     "addHairpin",

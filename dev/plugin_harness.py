@@ -117,7 +117,9 @@ def build_harness(
         'menuPath: "Plugins.MCP Harness"',
     )
     return (
-        head.replace('title: "MuseScore API Server"', 'title: "MCP Harness"')
+        head.replace(
+            'title: "MuseScore MCP (multi-score)"', 'title: "MCP Harness"'
+        )
         + runner
     )
 
@@ -256,6 +258,10 @@ def run(
         )
         plugins.mkdir(parents=True)
         extensions.mkdir(parents=True)
+        shutil.copyfile(
+            REPO / "MuseScoreBridgeState.js",
+            plugins / "MuseScoreBridgeState.js",
+        )
         (plugins / HARNESS_NAME).write_text(
             build_harness(commands), encoding="utf-8"
         )

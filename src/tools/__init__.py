@@ -3,6 +3,7 @@
 from .arranging import setup_arranging_tools
 from .connection import setup_connection_tools
 from .expression import setup_expression_tools, setup_ornament_tools
+from .files import setup_file_tools
 from .formatting import setup_formatting_tools
 from .navigation import setup_navigation_tools
 from .notes_measures import setup_notes_measures_tools
@@ -29,4 +30,5 @@ __all__ = [
     "setup_score_file_tools",
     "setup_style_tools",
     "setup_render_tools",
+    "setup_file_tools",
 ]

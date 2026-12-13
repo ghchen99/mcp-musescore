@@ -1,14 +1,27 @@
 import QtQuick 2.9
 import MuseScore 3.0
+import "MuseScoreBridgeState.js" as BridgeState
 
 MuseScore {
     id: root
-    menuPath: "Plugins.MuseScore API Server"
-    title: "MuseScore API Server"
-    description: "Exposes MuseScore API via WebSocket (Clean Version)"
-    version: "2.0"
-    
-    property var clientConnections: []
+    title: "MuseScore MCP (multi-score)"
+    description: "Show the MCP tab beside Properties, Layout and Palettes to control the bridge."
+    version: "3.4"
+    requiresScore: true
+
+    readonly property string pluginPanelObjectName: "MuseScoreMcpDockPanel"
+    property var pluginDockPanel: null
+
+    property bool bridgeRunning: false
+    property bool registrationConfirmed: false
+    property int connectionAttempts: 0
+    property int socketId: -1
+    property bool socketConnecting: false
+    property int connectionGeneration: 0
+    property double connectingSince: 0
+    property double lastReplyAt: 0
+    property var healthRequest: null
+    property string observedScoreId: ""
     property var selectionState: ({
         startStaff: 0,
         endStaff: 1,
@@ -20,21 +33,328 @@ MuseScore {
     // WEBSOCKET & MESSAGE PROCESSING
     // ========================================
 
-    function processMessage(message, clientId) {
-        console.log("Received message: " + message);
+    Timer {
+        id: bridgeTimer
+        interval: 5000
+        repeat: true
+        onTriggered: root.pollBridge()
+    }
+
+    Timer {
+        id: healthTimeout
+        interval: 3000
+        repeat: false
+        onTriggered: root.abortHealthRequest()
+    }
+
+    function scoreMetadata() {
+        var score = curScore;
+        var scoreId = BridgeState.observeScore(score);
+        if (observedScoreId !== (scoreId || "")) {
+            observedScoreId = scoreId || "";
+            // Clear only our cache; starting/reconnecting never changes selection.
+            selectionState = {startStaff: 0, endStaff: 1, startTick: 0, elements: []};
+        }
+        if (!score) return null;
+        return {
+            scoreId: scoreId,
+            name: score.scoreName || "",
+            title: score.metaTag("workTitle") || score.title || "",
+            // MuseScore 4.7's public Score QML API does not expose a file path.
+            // File metadata is queried lazily by getFileInfo; startup must not
+            // instantiate AppShell helpers before the broker connection opens.
+            path: null,
+            numMeasures: score.nmeasures,
+            nstaves: score.nstaves
+        };
+    }
+
+    // A score may still be initializing while the plugin is launched. Keep
+    // that transient state from aborting the WebSocket callback before the
+    // broker receives the registration packet.
+    function safeScoreMetadata() {
+        try { return scoreMetadata(); }
+        catch (e) { console.log("MuseScore MCP score metadata unavailable: " + e.toString()); return null; }
+    }
+
+    function connectionStatusText() {
+        if (!bridgeRunning) return "桥接已停止";
+        if (registrationConfirmed) return observedScoreId ? "已连接当前乐谱" : "已连接，等待打开乐谱";
+        if (socketId >= 0) return "正在注册桥接…";
+        if (socketConnecting) return "正在连接本地服务…";
+        return "正在等待本地服务响应…";
+    }
+
+    function sendPacket(packet) {
+        if (!bridgeRunning || socketId < 0) return;
+        api.websocket.send(socketId, JSON.stringify(packet));
+    }
+
+    function abortHealthRequest() {
+        healthTimeout.stop();
+        var request = healthRequest;
+        healthRequest = null;
+        if (request) {
+            try { request.abort(); } catch (e) {}
+        }
+    }
+
+    function disconnectSocket() {
+        // Invalidates late connection and message callbacks before closing.
+        connectionGeneration += 1;
+        var previousId = socketId;
+        registrationConfirmed = false;
+        socketId = -1;
+        socketConnecting = false;
+        lastReplyAt = 0;
+        if (previousId >= 0) {
+            try { api.websocket.close(previousId); } catch (e) {}
+        }
+    }
+
+    function startBridge(reason) {
+        console.log("MuseScore MCP startup: " + reason + ", running=" + bridgeRunning);
+        if (bridgeRunning) return;
+        if (BridgeState.activeBridge && BridgeState.activeBridge !== root) {
+            try { BridgeState.activeBridge.shutdown(); }
+            catch (e) { console.log("MuseScore MCP previous bridge cleanup: " + e.toString()); }
+        }
+        BridgeState.activeBridge = root;
+        bridgeRunning = true;
+        connectionAttempts = 0;
+        bridgeTimer.start();
+        // Read score metadata only after the socket has connected. Startup
+        // should not depend on a just-opened score's native API being ready.
+        openBroker();
+    }
+
+    function restartBridge() {
+        shutdown();
+        startBridge("dock reconnect button");
+    }
+
+    function findUiChild(item, objectName) {
+        if (!item || !item.children) return null;
+        var children = item.children;
+        for (var i = 0; i < children.length; ++i) {
+            if (children[i].objectName === objectName) return children[i];
+            var nested = findUiChild(children[i], objectName);
+            if (nested) return nested;
+        }
+        return null;
+    }
+
+    function addPluginToDock() {
+        if (typeof ui === "undefined" || !ui.rootItem) {
+            console.log("MuseScore MCP: MuseScore UI root is unavailable");
+            return false;
+        }
+
+        var windowContent = findUiChild(ui.rootItem, "WindowContent");
+        var notationPage = null;
+        if (windowContent && windowContent.pages) {
+            for (var i = 0; i < windowContent.pages.length; ++i) {
+                if (windowContent.pages[i].objectName === "Notation") {
+                    notationPage = windowContent.pages[i];
+                    break;
+                }
+            }
+        }
+        if (!notationPage || !notationPage.panels) {
+            console.log("MuseScore MCP: notation dock page is unavailable");
+            return false;
+        }
+
+        for (var p = 0; p < notationPage.panels.length; ++p) {
+            if (notationPage.panels[p].objectName === pluginPanelObjectName) {
+                pluginDockPanel = notationPage.panels[p];
+                if (!pluginDockPanel.controller) pluginDockPanel.controller = root;
+                return showPluginDock(notationPage);
+            }
+        }
+
+        var component = Qt.createComponent("mcp-dock-panel.qml");
+        if (component.status !== Component.Ready) {
+            console.log("MuseScore MCP: failed to load dock panel: " + component.errorString());
+            return false;
+        }
+        pluginDockPanel = component.createObject(notationPage, {
+            page: notationPage,
+            title: "MCP",
+            controller: root,
+            objectName: pluginPanelObjectName
+        });
+        if (!pluginDockPanel) {
+            console.warn("MuseScore MCP: failed to create dock panel: " + component.errorString());
+            return false;
+        }
+        notationPage.panels.push(pluginDockPanel);
+        return showPluginDock(notationPage);
+    }
+
+    function showPluginDock(notationPage) {
+        // MuseScore 4.7 groups tabs by location and groupName. Use the native
+        // Palettes action to reach setDockOpen(name), which is private to C++.
+        var palettes = null;
+        var palettesName = notationPage.pageModel.palettesPanelName();
+        var hasDestination = false;
+        for (var i = 0; i < notationPage.panels.length; ++i) {
+            var panel = notationPage.panels[i];
+            if (panel.objectName === palettesName) palettes = panel;
+            if (panel !== pluginDockPanel && panel.location === pluginDockPanel.location
+                    && panel.groupName === pluginDockPanel.groupName && panel.isOpen() && !panel.floating)
+                hasDestination = true;
+        }
+        if (!palettes) {
+            console.warn("MuseScore MCP: missing Palettes dock");
+            return false;
+        }
+        // Only bootstrap a hidden sidebar if there is no open tab to join.
+        var openTemporarily = !hasDestination && !palettes.isOpen();
+        var action = "toggle-palettes";
         try {
-            var command = JSON.parse(message);
+            if (!hasDestination) {
+                if (openTemporarily) cmd(action);
+                if (!palettes.isOpen() || palettes.floating || palettes.location !== pluginDockPanel.location)
+                    return false;
+            }
+            if (pluginDockPanel.isOpen()) pluginDockPanel.close();
+            palettes.objectName = "McpPalettesAnchor";
+            pluginDockPanel.objectName = palettesName;
+            cmd(action);
+        } finally {
+            pluginDockPanel.objectName = pluginPanelObjectName;
+            palettes.objectName = palettesName;
+            if (openTemporarily && palettes.isOpen()) palettes.close();
+        }
+        if (pluginDockPanel.floating && pluginDockPanel.isOpen()) pluginDockPanel.close();
+        return pluginDockPanel.isOpen() && !pluginDockPanel.floating;
+    }
+
+    function shutdown() {
+        console.log("MuseScore MCP shutdown");
+        bridgeRunning = false;
+        bridgeTimer.stop();
+        abortHealthRequest();
+        disconnectSocket();
+        if (BridgeState.activeBridge === root) BridgeState.activeBridge = null;
+    }
+
+    function openBroker() {
+        if (!bridgeRunning || socketConnecting || socketId >= 0) return;
+        socketConnecting = true;
+        connectingSince = Date.now();
+        var generation = ++connectionGeneration;
+        connectionAttempts += 1;
+        console.log("MuseScore MCP socket attempt " + connectionAttempts + ", generation=" + generation);
+        try {
+            api.websocket.open("ws://127.0.0.1:8766/plugin", function(id) {
+                console.log("MuseScore MCP socket connected, generation=" + generation);
+                if (!bridgeRunning || generation !== connectionGeneration) {
+                    try { api.websocket.close(id); } catch (e) {}
+                    return;
+                }
+                socketConnecting = false;
+                socketId = id;
+                lastReplyAt = Date.now();
+                api.websocket.onMessage(id, function(message) {
+                    if (bridgeRunning && generation === connectionGeneration && id === socketId) {
+                        processBrokerMessage(message);
+                    }
+                });
+                console.log("MuseScore MCP registering instance");
+                sendPacket({type: "register", instanceId: BridgeState.instanceId, score: safeScoreMetadata()});
+            });
+        } catch (e) {
+            socketConnecting = false;
+            console.log("MuseScore MCP connection failed: " + e.toString());
+        }
+    }
+
+    function probeBroker() {
+        if (!bridgeRunning || healthRequest || socketConnecting || socketId >= 0) return;
+        // The native WebSocket API has no error callback and returns no ID on
+        // failed connection. Probe first to avoid opening sockets while absent.
+        var request = new XMLHttpRequest();
+        healthRequest = request;
+        request.onreadystatechange = function() {
+            if (request.readyState !== XMLHttpRequest.DONE || healthRequest !== request) return;
+            healthRequest = null;
+            healthTimeout.stop();
+            if (!bridgeRunning || request.status !== 200) return;
+            try {
+                var health = JSON.parse(request.responseText);
+                if (health.service === "musescore-mcp-broker" && health.version === 1) openBroker();
+            } catch (e) {
+                // Another service on this port must not receive score metadata.
+            }
+        };
+        try {
+            request.open("GET", "http://127.0.0.1:8766/health");
+            healthTimeout.start();
+            request.send();
+        } catch (e) {
+            abortHealthRequest();
+        }
+    }
+
+    function pollBridge() {
+        if (!bridgeRunning) return;
+        if (socketId >= 0) {
+            if (Date.now() - lastReplyAt >= 15000) {
+                console.log("MuseScore MCP heartbeat timeout; reconnecting");
+                disconnectSocket();
+            } else {
+                sendPacket({type: "heartbeat", score: safeScoreMetadata()});
+                return;
+            }
+        }
+        if (socketConnecting) {
+            if (Date.now() - connectingSince < 10000) return;
+            // A stale connection, if it eventually succeeds, is closed by its
+            // generation check. No commands are queued or replayed on reconnect.
+            console.log("MuseScore MCP connect timeout; invalidating old callback");
+            disconnectSocket();
+        }
+        // The native WebSocket connection works independently of QML HTTP
+        // callbacks. Reuse it for recovery, with the existing generation guard
+        // closing any stale connection before it can register or handle edits.
+        openBroker();
+    }
+
+    function processBrokerMessage(message) {
+        var packet;
+        try {
+            packet = JSON.parse(message);
+        } catch (e) {
+            return;
+        }
+        if (!packet || typeof packet !== "object") return;
+        if (packet.type === "registered" || packet.type === "pong") {
+            if (packet.type === "registered") registrationConfirmed = true;
+            lastReplyAt = Date.now();
+            return;
+        }
+        if (packet.type !== "command" || packet.id === undefined || !packet.command) return;
+        var command = packet.command;
+        var metadata = scoreMetadata();
+        var currentScoreId = metadata ? metadata.scoreId : null;
+        if (command.expectedScoreId !== undefined && command.expectedScoreId !== currentScoreId) {
+            sendPacket({type: "response", id: packet.id, result: {
+                status: "error", code: "score_changed",
+                message: "The score in this MuseScore instance changed. Select the score again before issuing commands."
+            }});
+            return;
+        }
+        try {
             var result = processCommand(command);
-            api.websocketserver.send(clientId, JSON.stringify({
-                status: "success",
-                result: result
-            }));
+            var envelope = result && result.error
+                ? {status: "error", message: String(result.error), result: result}
+                : {status: "success", result: result};
+            sendPacket({type: "response", id: packet.id, result: envelope});
         } catch (e) {
             console.log("Error processing command: " + e.toString());
-            api.websocketserver.send(clientId, JSON.stringify({
-                status: "error",
-                message: e.toString()
-            }));
+            sendPacket({type: "response", id: packet.id, result: {status: "error", message: e.toString()}});
         }
     }
 
@@ -42,6 +362,10 @@ MuseScore {
         console.log("Processing command: " + command.action);
         
         switch(command.action) {
+            // File operations run outside score edit/undo transactions.
+            case "getFileInfo":             return getFileInfo();
+            case "saveCurrentScore":        return saveCurrentScore(command.params);
+            case "writeScoreFile":          return writeScoreFile(command.params);
             // Core operations
             case "getScore":                return getScore(command.params);
             case "syncStateToSelection":    return syncStateToSelection();
@@ -4113,24 +4437,92 @@ MuseScore {
         return score;
     }
 
-    // ========================================
-    // INITIALIZATION
-    // ========================================
-
-    onRun: {
-        console.log("Starting MuseScore API Server (Clean Version) on port 8765");
-        
-        api.websocketserver.listen(8765, function(clientId) {
-            console.log("Client connected with ID: " + clientId);
-            clientConnections.push(clientId);
-            
-            api.websocketserver.onMessage(clientId, function(message) {
-                processMessage(message, clientId);
-            });
-        });
-    
-        if (curScore) {
-            initCursorState();
+    // File operations for the selected live document
+    function readDocumentFileState() {
+        var model = null;
+        try {
+            // Score itself has no path/dirty properties in 4.7.5. This native
+            // read-only model reads the current project's path and needSave.
+            model = Qt.createQmlObject(
+                'import MuseScore.AppShell 1.0; MainWindowTitleProvider {}', root,
+                "MCPDocumentFileState");
+            model.load();
+            return {available: true, path: model.filePath || null,
+                    modified: Boolean(model.fileModified)};
+        } catch (e) {
+            return {available: false, path: null, modified: null};
+        } finally {
+            if (model) model.destroy();
         }
     }
+
+    function getFileInfo() {
+        if (!curScore) return {error: "No score open"};
+        var state = readDocumentFileState();
+        return {success: true, scoreId: BridgeState.observeScore(curScore),
+                name: curScore.scoreName || "", title: curScore.metaTag("workTitle") || "",
+                path: state.path, modified: state.modified,
+                fileInfoAvailable: state.available,
+                isNative: Boolean(state.path && /\.(mscz|mscx)$/i.test(state.path))};
+    }
+
+    function validateFileTarget(params) {
+        if (!curScore) return {error: "No score open"};
+        if (!params || !params.expectedScoreId ||
+                params.expectedScoreId !== BridgeState.observeScore(curScore)) {
+            return {error: "The target document changed. No file operation was performed."};
+        }
+        return null;
+    }
+
+    function saveCurrentScore(params) {
+        var invalid = validateFileTarget(params);
+        if (invalid) return invalid;
+        var before = getFileInfo();
+        if (!before.fileInfoAvailable || !before.isNative || !before.path) {
+            return {error: "This score has no verified native file path. Save it as a native score in MuseScore first."};
+        }
+        if (before.path !== params.expectedPath) {
+            return {error: "The document file path changed. No save was performed."};
+        }
+        if (before.modified) cmd("file-save");
+        var after = getFileInfo();
+        return {success: true, path: after.path, scoreId: after.scoreId,
+                modified: after.modified, already_saved: !before.modified};
+    }
+
+    function writeScoreFile(params) {
+        var invalid = validateFileTarget(params);
+        if (invalid) return invalid;
+        // The native MSCZ/MSCX plugin writer is not implemented in 4.7.5 and
+        // opens a blocking error dialog. Native copies are made in Python from
+        // a verified clean MSCZ file; never route those formats here.
+        var formats = ["musicxml", "mxl", "pdf", "mid"];
+        if (typeof params.path !== "string" ||
+                !/^([A-Za-z]:[\\/]|\/)/.test(params.path) ||
+                formats.indexOf(params.format) < 0) {
+            return {error: "An absolute output path and supported format are required."};
+        }
+        // MuseScore writeScore exports a copy. It does not rename the current
+        // document or clear unsaved changes; the MCP result states that explicitly.
+        if (!writeScore(curScore, params.path, params.format)) {
+            return {error: "MuseScore could not write the score file."};
+        }
+        return {success: true, path: params.path,
+                scoreId: BridgeState.observeScore(curScore), document_path_changed: false};
+    }
+
+    function openDockAfterPageInit() {
+        if (curScore && !addPluginToDock()) {
+            console.warn("MuseScore MCP could not open the MCP tab in the left sidebar");
+        }
+    }
+
+    onRun: {
+        // NotationPage.onInited schedules pageModel.init with Qt.callLater.
+        // Opening from Home can run this hook before that registers the dock actions.
+        Qt.callLater(root.openDockAfterPageInit);
+    }
+
+    Component.onDestruction: shutdown()
 }

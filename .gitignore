@@ -217,3 +217,5 @@ CLAUDE.md
 
 # Generated files (make skill)
 artifacts/
+/.runtime/
+/verification/
