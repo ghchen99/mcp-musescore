@@ -6,6 +6,16 @@ Bars are named as printed in the score, the way the user names them, and staff i
 
 Repeats, drum charts and drum notation have [their own page](drum-charts.md).
 
+## Multiple windows and native notation
+
+Open a score and click **启动桥接** on the **MCP** tab next to Properties, Layout and Palettes. Each new window has its own bridge. Closing the tab keeps the bridge connected. Use **Plugins → MuseScore MCP (multi-score)** to show it again.
+
+- Call `list_musescore_instances`, then `select_musescore_instance` with the exact instance ID. Select again after reopening or replacing a score. Use `get_score(instance_id=..., format="json")` to read another score without changing the edit target.
+- `create_score` and `open_score` launch a window. When `ready` is false, start the bridge there and list instances again. Check the document with `get_score_file_info`. Use `save_score` for native scores or `save_score_copy` for a clean MSCZ copy. `export_score` accepts an optional instance ID. The same export directory policy applies to all formats.
+- Use `get_voice_content` before `create_voice`, `clear_voice`, `add_voice_note`, `add_voice_rest` or `exchange_voices`. These six tools use voice slots 1–4 and measure positions starting at 1, including the pickup. A write replaces the contents at the specified position.
+- Use `read_notation_events` before `apply_notation_plan`, `arrange_notation_parts` or `finish_notation_layout`. These plans use zero-based voices and staff indices. Keep the document identity and fingerprint returned by the read. Use `apply_pedal_plan`, `apply_let_ring_plan` and `apply_staff_text_plan` for their respective markings.
+- Read `read_tablature_state` before using `apply_tablature_plan` or `apply_attack_relocation_plan`. Review edits before saving. The local commands run individually outside the sequence tool.
+
 ## Reading the Score
 - `get_score(start_measure, end_measure, staves, format)` - Read the score as LilyPond (`format="json"` for the raw analysis), 16 measures at a time by default, optionally only some staves. Each staff is reported with its instrument name, and markings such as dynamics and chord symbols are listed per measure, along with the measure's own markers (Segno, Coda, To Coda, Fine), jumps (D.S. al Coda…) and line, page and section breaks. A chord symbol imported from MusicXML shows as `Harmony (name not readable: save the score, close it and open it again; saving alone is not enough)` until then
 - `render(page, measures)` - Show the score as MuseScore engraves it, as an image, to check layout that the text can't show: overlapping chord symbols, marker placement, system breaks, spacing. `page=N` gives a whole page (default page 1), fitted to 1568 px; `measures="5-8"` crops those bars at 25 px per staff space, with everything attached to them (chord symbols, texts, lyrics, markers such as a To Coda past the barline) and a small margin, as they stand on their systems: the systems are cut in one piece per page (what stands between them shows once, and nothing of the systems above and below), and their other bars are left blank. Bars inside a multi-measure rest can't be cropped; render their page instead. `measures` names bars as printed in the score, and so does the caption

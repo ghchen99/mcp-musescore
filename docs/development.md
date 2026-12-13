@@ -99,18 +99,13 @@ CI's `test` job runs `make check` and `make test`. On Windows, where `make` is u
 
 ## Mock MuseScore plugin
 
-`tests/mock_musescore.py` is an in-memory stand-in for the QML plugin. It speaks the same WebSocket protocol on port 8765, so you can run the MCP server and the Inspector without MuseScore:
+The default server uses the multi-score broker on port 8766. Run the routing tests against temporary local brokers and the upstream tool tests against the direct WebSocket mock with the following command.
 
 ```bash
-# Terminal 1: fake plugin (do not run alongside the real plugin, same port)
-# --demo preloads a two-staff Twinkle Twinkle score
-uv run python tests/mock_musescore.py --demo
-
-# Terminal 2: MCP Inspector against the server
-uv run fastmcp dev inspector server.py
+uv run --frozen pytest --no-musescore tests/test_broker.py tests/test_multi_client.py tests/test_integration.py
 ```
 
-The mock implements a subset of the plugin's actions over a simplified 4/4 score. `tests/test_integration.py` uses it to exercise the real tools and WebSocket client.
+`tests/test_integration.py` passes a direct client to `create_server` so that `tests/mock_musescore.py` can still exercise the upstream tools. The standalone port 8765 mock cannot register as a multi-score instance.
 
 ## Running the real plugin headless
 

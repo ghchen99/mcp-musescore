@@ -1,4 +1,6 @@
-# MuseScore MCP Server
+# MuseScore MCP Server with multi-score support
+
+This branch extends [v0.3.0](https://github.com/ghchen99/mcp-musescore/tree/v0.3.0) with a [multi-score bridge](docs/multi-score.md), a native MCP tab, file operations, per-voice editing and [notation plans](docs/notation-revision.md).
 
 A Model Context Protocol (MCP) server that provides programmatic control over MuseScore, via a WebSocket-based plugin system. This allows AI assistants like Claude to compose music, add lyrics, navigate and analyse scores, restructure them with repeats, and mark them up with colors and highlights, directly in MuseScore.
 
@@ -25,15 +27,12 @@ Ask Claude in plain language; it picks the tools. For example:
 
 ## Quick start
 
-1. **Get the code and its dependencies** (uv also installs a matching Python if needed):
+1. From this checkout, run `uv sync --frozen`. The Windows installer below expects the files on this branch.
+2. Save your scores, close MuseScore and run the following from PowerShell.
 
-   ```bash
-   git clone https://github.com/ghchen99/mcp-musescore.git
-   cd mcp-musescore
-   uv sync
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-windows.ps1
    ```
-
-2. **Install the MuseScore plugin:** copy `musescore-mcp-websocket.qml` into your MuseScore plugins folder (usually `~/Documents/MuseScore4/Plugins`), then enable **MuseScore API Server** under **Plugins → Plugin Manager**.
 
 3. **Register the server with Claude Desktop** (run this in the repository folder):
 
