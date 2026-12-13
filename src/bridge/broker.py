@@ -438,7 +438,7 @@ async def serve(
     command_timeout: float = 30.0,
     registration_timeout: float = 5.0,
 ) -> AsyncGenerator[Broker, None]:
-    """Run a loopback-only broker; ``broker.port`` supports ephemeral test ports."""
+    """Run a local broker and expose its bound port as ``broker.port``."""
     try:
         loopback = ipaddress.ip_address(host).is_loopback
     except ValueError:

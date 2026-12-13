@@ -1,8 +1,8 @@
 """Verify independent voices in a newly created disposable piano score.
 
 Run with the checkout's Python after installing the current QML plugin. All
-edits target the new score; existing MuseScore windows are never selected.
-The report is updated after every call, including rejected edits and failures.
+edits target the new score; existing MuseScore windows are never selected. The
+report is updated after every call, including rejected edits and failures.
 """
 
 import asyncio

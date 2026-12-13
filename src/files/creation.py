@@ -1,8 +1,8 @@
 """Create blank MusicXML scores and open score files in MuseScore.
 
-Launching a document and discovering its bridge connection are separate outcomes.
-Native scores are associated by their source paths. Older plugins and imported
-scores without paths use conservative filename matching instead.
+Launching a document and discovering its bridge connection are separate
+outcomes. Native scores are associated by their source paths. Older plugins and
+imported scores without paths use conservative filename matching instead.
 """
 
 import asyncio
@@ -37,12 +37,14 @@ def _launch_windows_application(executable: Path, path: Path) -> int:
     ordinary Popen children. Local WMI starts this user-owned GUI outside that
     caller job; the converter deliberately remains a normal bounded child.
     """
+    if os.name != "nt":
+        raise RuntimeError("The WMI launcher is only available on Windows.")
     try:
         import pythoncom
         import win32com.client
     except ImportError as exc:
         raise RuntimeError(
-            "Windows document launching requires pywin32 (installed with the MCP SDK)."
+            "Windows document launching requires pywin32."
         ) from exc
     pythoncom.CoInitialize()
     service = startup = process_class = parameters = result = None

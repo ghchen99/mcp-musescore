@@ -60,6 +60,10 @@ branch = true
 fail_under = 86
 show_missing = true
 
+# Map the Windows-only distribution even when checking on another platform.
+[tool.deptry.package_module_name_map]
+pywin32 = ["pythoncom", "win32com"]
+
 # Linter and formatter settings (Ruff).
 
 [tool.ruff]

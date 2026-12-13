@@ -1,4 +1,4 @@
-"""Save the selected document and publish exports without risking existing files."""
+"""Save the selected score and publish exports safely."""
 
 import asyncio
 import hashlib
@@ -255,7 +255,7 @@ class ScoreFiles:
     async def save_score_copy(
         self, path: str, overwrite: bool = False, instance_id: str | None = None
     ) -> dict:
-        """Copy a verified clean MSCZ snapshot, which includes embedded resources."""
+        """Copy a clean MSCZ snapshot with its embedded resources."""
         if not isinstance(overwrite, bool):
             return _error("overwrite must be a boolean.")
         try:

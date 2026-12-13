@@ -1,4 +1,4 @@
-"""Route tools to explicitly identified MuseScore documents through a local broker."""
+"""Route tools to specific MuseScore documents via a local broker."""
 
 from __future__ import annotations
 
@@ -181,7 +181,7 @@ class MultiMuseScoreClient(MuseScoreClient):
         return {"success": True, "selected": instance}
 
     async def for_instance(self, instance_id: str) -> MultiMuseScoreClient:
-        """Pin a read or export to one document without changing the editing target."""
+        """Pin a read or export without changing the editing target."""
         scoped = copy(self)
         result = await scoped.select_instance(instance_id)
         if "error" in result:
@@ -260,4 +260,4 @@ class MultiMuseScoreClient(MuseScoreClient):
             }
 
     async def close(self) -> None:
-        """There are no persistent sockets to close; the shared broker remains available."""
+        """Leave the shared broker running after the session closes."""

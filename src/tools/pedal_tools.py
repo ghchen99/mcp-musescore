@@ -27,8 +27,8 @@ def validate_pedal_plan(plan: dict) -> dict:
     """Validate explicit, half-open pedal intervals without guessing harmony.
 
     The native bridge additionally binds staff to its real part, rejects
-    overlaps across staves of that part and with existing pedal markings,
-    checks score bounds, and verifies every notation event remains unchanged.
+    overlaps across staves of that part and with existing pedal markings, checks
+    score bounds, and verifies every notation event remains unchanged.
     """
     _object(plan, "plan", ("expected", "spans"))
     expected = _expected(plan["expected"])

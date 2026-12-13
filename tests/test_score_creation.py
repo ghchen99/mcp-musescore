@@ -653,13 +653,12 @@ def test_failed_explicit_conversion_cleans_staging_and_keeps_diagnostics(
     assert len(list(launcher.runtime.glob("generated/*.conversion.log"))) == 1
 
 
-@pytest.mark.skipif(
-    os.name != "nt", reason="Windows independent document launch"
-)
 @pytest.mark.parametrize("return_code", [0, 2])
 def test_windows_launch_uses_local_wmi_without_shell_or_killable_fallback(
     launcher, monkeypatch, tmp_path, return_code
 ):
+    if os.name != "nt":
+        pytest.skip("Windows independent document launch")
     import pythoncom
     import win32com.client
 

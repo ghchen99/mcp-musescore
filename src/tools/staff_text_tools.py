@@ -1,8 +1,8 @@
 """Local draft of a native, score-bound staff-text insertion tool.
 
 Only visible plain text is configured. This does not create a sustain pedal,
-let-ring spanner, controller event, channel change, or playback instruction.
-The matching QML bridge must be smoke-tested in MuseScore before production.
+let-ring spanner, controller event, channel change, or playback instruction. The
+matching QML bridge must be smoke-tested in MuseScore before production.
 """
 
 from typing import Annotated

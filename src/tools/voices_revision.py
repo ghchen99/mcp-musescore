@@ -6,10 +6,10 @@ score. The matching QML bridge must implement the four snake_case actions.
 
 All staff, voice, and part indices in this extension are ZERO BASED. A plan
 rewrites whole tracks over the entire score, with explicit rests. Both client
-and plugin bind mutations to the explicitly selected document. The plugin
-also checks the source fingerprint, unsupported notation, measure boundaries,
-and musical event conservation before starting its native undo transaction.
-Optional releaseEdits authorize only individually identified note-end changes.
+and plugin bind mutations to the explicitly selected document. The plugin also
+checks the source fingerprint, unsupported notation, measure boundaries, and
+musical event conservation before starting its native undo transaction. Optional
+releaseEdits authorize only individually identified note-end changes.
 """
 
 from typing import Annotated, Collection, Optional
@@ -112,12 +112,12 @@ def validate_read_sources(sources: list | None = None) -> dict:
 def validate_notation_plan(plan: dict) -> dict:
     """Reject malformed or ambiguous whole-score plans before any dispatch.
 
-    Reading and comparing real source events belongs to the native plugin.
-    This validator additionally requires targets to be fingerprinted sources,
+    Reading and comparing real source events belongs to the native plugin. This
+    validator additionally requires targets to be fingerprinted sources,
     contiguous explicit coverage, unique chord pitches, and valid tie edges.
-    Optional releaseEdits explicitly authorize individual end-time changes.
-    They cannot alter an attack, pitch, spelling, velocity, or track assignment.
-    The plugin compares each old end against the real fingerprinted source.
+    Optional releaseEdits explicitly authorize individual end-time changes. They
+    cannot alter an attack, pitch, spelling, velocity, or track assignment. The
+    plugin compares each old end against the real fingerprinted source.
     """
     _object(plan, "plan", ("sources", "targets", "expected"), ("releaseEdits",))
     expected = _expected(plan["expected"], revision=True)
