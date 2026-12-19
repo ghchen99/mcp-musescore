@@ -1,5 +1,6 @@
 """Connection and utility tools for MuseScore MCP."""
 
+import asyncio
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from fastmcp import FastMCP
@@ -76,8 +77,8 @@ def setup_connection_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
         listing = await client.list_instances()
         if "error" in listing:
             return {"success": False, "message": listing["error"]}
-        scores = []
-        for instance in listing["instances"]:
+
+        async def describe(instance: Dict[str, Any]) -> Dict[str, Any]:
             entry = {
                 key: instance.get(key)
                 for key in ("instance_id", "name", "title", "numMeasures")
@@ -92,7 +93,14 @@ def setup_connection_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
                     entry["title"] = info.get("title", entry["title"])
                     entry["path"] = info.get("path")
                     entry["modified"] = info.get("modified")
-            scores.append(entry)
+                else:
+                    entry["error"] = "This window did not report its file."
+            return entry
+
+        # At the same time, so one window that hangs does not add to the rest.
+        scores = list(
+            await asyncio.gather(*map(describe, listing["instances"]))
+        )
         report = {
             "success": True,
             "scores": scores,

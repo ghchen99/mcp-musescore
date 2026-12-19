@@ -44,11 +44,20 @@ NATURALS = {
     "A": (9, 17),
     "B": (11, 19),
 }
-ACCIDENTALS = {"": 0, "#": 1, "♯": 1, "##": 2, "x": 2, "b": -1, "♭": -1, "bb": -2}
+ACCIDENTALS = {
+    "": 0,
+    "#": 1,
+    "♯": 1,
+    "##": 2,
+    "x": 2,
+    "b": -1,
+    "♭": -1,
+    "bb": -2,
+}
 
 
 def _note(pitch: object) -> dict:
-    """Return a note as the plugin takes it: its pitch, and its spelling if named."""
+    """Convert a pitch or note name to the plugin's pitch and spelling."""
     if isinstance(pitch, str):
         match = NOTE_NAME.fullmatch(pitch.strip())
         if not match:
@@ -206,7 +215,9 @@ def tie_candidates(measures: list[dict]) -> list[dict]:
         candidates (list[dict]): The add_voice_tie position and pitches of each.
     """
     events = [
-        (measure, event) for measure in measures for event in measure["elements"]
+        (measure, event)
+        for measure in measures
+        for event in measure["elements"]
     ]
     found = []
     for (bar, first), (next_bar, second) in zip(events, events[1:]):
@@ -443,7 +454,8 @@ def setup_voice_tools(mcp: FastMCP, client: CommandClient) -> None:
             "possible, nothing is written. Events may be in any order and in several measures, but may not "
             "overlap or cross a barline: for a note held over the barline write two events and set tie on the "
             "first. A length no single note can show (5/8) becomes tied notes. Existing tuplets or tied notes in "
-            "the written time are rejected. Example events: "
+            "the written time are rejected. A tie covers the pitches that are in both chords; partialTies in the "
+            "reply lists events where some were not. Ties select the tied notes. Example events: "
             '[{"measure": 5, "duration": {"numerator": 1, "denominator": 2}, "pitches": ["Db4", "F4", 68]}, '
             '{"measure": 5, "offset_ticks": 960, "duration": {"numerator": 1, "denominator": 2}, '
             '"pitches": [65], "tie": true}]. Does not save the file.'
@@ -513,8 +525,8 @@ def setup_voice_tools(mcp: FastMCP, client: CommandClient) -> None:
     @mcp.tool(
         description=(
             "Remove the ties that start at the chord at an exact position in a polyphonic voice (1–4) of a staff "
-            "(0-based). The notes stay. Without pitches, removes every tie of that chord. One undo step. Does "
-            "not save the file."
+            "(0-based). The notes stay. Without pitches, removes every tie of that chord. Only for ties inside the "
+            "voice: one that ends in another voice is refused. One undo step. Does not save the file."
         ),
         tags={"voices", "notes"},
         annotations={"destructiveHint": True},

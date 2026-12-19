@@ -4739,6 +4739,7 @@ MuseScore {
             if (element.startTick <= tick && end > tick) anchor = element.startTick;
             else if (end <= tick) anchor = Math.max(anchor, end);
             if (element.startTick < tick + duration && end > tick) {
+                if (element.name === "MeasureRepeat") throw new Error("This measure has a measure-repeat sign; remove the sign first");
                 if (element.isTuplet || element.isTie) throw new Error("Editing tied notes or tuplets is not supported by this voice tool");
                 if (element.name === "Chord" && element.startTick < tick) throw new Error("Position is inside an existing note; choose its onset or replace it first");
             }
@@ -4801,9 +4802,10 @@ MuseScore {
     // Spell a note by its tonal pitch class in concert pitch; a transposing staff keeps its own distance.
     function spellNote(note, tpc) {
         var transposition = note.tpc2 - note.tpc1;
+        if (tpc + transposition < -1 || tpc + transposition > 33) throw new Error("This staff's transposition has no written form of that spelling; edit rolled back");
         note.tpc1 = tpc;
         note.tpc2 = tpc + transposition;
-        if (note.tpc1 !== tpc) throw new Error("MuseScore did not accept the note spelling; edit rolled back");
+        if (note.tpc1 !== tpc || note.tpc2 !== tpc + transposition) throw new Error("MuseScore did not accept the note spelling; edit rolled back");
     }
 
     // Turn the chords that start in [from, to) into rests: all of them, or only those lasting beyond `to`.
@@ -4876,6 +4878,7 @@ MuseScore {
         events.forEach(function(event) {
             voiceElements(event.measure, range.staff, voice).forEach(function(old) {
                 if (old.startTick >= event.end || old.startTick + old.durationTicks <= event.tick) return;
+                if (old.name === "MeasureRepeat") throw new Error("events[" + event.index + "]: the measure has a measure-repeat sign; remove the sign first");
                 if (old.isTuplet || old.isTie) throw new Error("events[" + event.index + "]: replacing tied notes or tuplets is not supported");
                 if (old.name === "Chord" && old.startTick < event.tick &&
                     !events.some(function(other) { return old.startTick >= other.tick && old.startTick < other.end; })) {
@@ -4895,7 +4898,7 @@ MuseScore {
         var untouched = voiceSnapshot(plan.range, [voice]);
         var outside = chordsOutside(plan.range, voice, plan.events);
         return executeWithUndo(function() {
-            var splits = [], ties = [], chords = 0, rests = 0;
+            var splits = [], ties = [], partialTies = [], chords = 0, rests = 0;
             plan.events.forEach(function(event) { removeVoiceChords(event.measure, staff, voice, event.tick, event.end, false); });
             plan.events.forEach(function(event) {
                 var tick = event.tick;
@@ -4939,6 +4942,7 @@ MuseScore {
                 var result = tieMatchingNotes(first, second.element, tie.tick, staff, null, voice);
                 if (result.error) throw new Error("events[" + tie.event.index + "]: " + result.error.replace("at the cursor", "of this event") + "; edit rolled back");
                 if (tie.inner && result.skipped.length) throw new Error("events[" + tie.event.index + "]: MuseScore did not tie every note; edit rolled back");
+                if (!tie.inner && result.skipped.length) partialTies.push({index: tie.event.index, tiedPitches: result.tied, skippedPitches: result.skipped});
             });
             plan.events.forEach(function(event) {
                 var written = voiceElements(event.measure, staff, voice).filter(function(element) {
@@ -4956,7 +4960,7 @@ MuseScore {
             if (chordsOutside(plan.range, voice, plan.events) !== outside) throw new Error("MuseScore changed other notes of this voice; edit rolled back");
             if (voiceSnapshot(plan.range, [voice]) !== untouched) throw new Error("MuseScore changed another voice or staff; edit rolled back");
             if (ties.length) selectionState = {startStaff: staff, endStaff: staff + 1, startTick: plan.events[0].tick, elements: []};
-            return {success: true, staff: staff, voice: voice, chordsWritten: chords, restsWritten: rests, splitEvents: splits,
+            return {success: true, staff: staff, voice: voice, chordsWritten: chords, restsWritten: rests, splitEvents: splits, partialTies: partialTies,
                     message: "Wrote " + chords + " notes or chords and " + rests + " rests"};
         });
     }
@@ -4975,6 +4979,7 @@ MuseScore {
             if (end > measure.endTick) throw new Error("Duration crosses the measure boundary; clear each measure separately");
             voiceElements(measure, range.staff, voice).forEach(function(old) {
                 if (old.startTick >= end || old.startTick + old.durationTicks <= tick) return;
+                if (old.name === "MeasureRepeat") throw new Error("This measure has a measure-repeat sign; remove the sign first");
                 if (old.isTuplet || old.isTie) throw new Error("Clearing tied notes or tuplets is not supported; remove the tie first");
                 if (old.name === "Chord" && old.startTick < tick) {
                     if (old.startTick + old.durationTicks > end) throw new Error("The range is in the middle of a longer note; clear to the end of that note");
@@ -5015,6 +5020,10 @@ MuseScore {
             }
             return null;
         }
+        // Text.text is markup; the fields are plain text.
+        function plain(markup) {
+            return markup.replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+        }
         // Meta tags are not part of MuseScore's undo.
         var oldTags = {};
         names.forEach(function(name) { oldTags[name] = curScore.metaTag(fields[name][2]); });
@@ -5023,7 +5032,7 @@ MuseScore {
             names.forEach(function(name) {
                 var field = fields[name];
                 var text = find(field[1]);
-                previous[name] = text ? text.text : "";
+                previous[name] = text ? plain(text.text) : "";
                 var markup = params[name].replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
                 if (!markup) { if (text) removeElement(text); }
                 else if (text) text.text = markup;

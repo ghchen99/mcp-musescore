@@ -1304,14 +1304,34 @@ def test_write_voice_notes_is_all_or_nothing(tmp_path):
         voice_write(good, event(2, 960, 1, 2, 64)),  # inside a held note
         voice_write(good, event(3, 0, 1, 1, 60, tie=True)),  # no next chord
         voice_write(good, event(2, 0, 1, 1, 61, tie=True)),  # no common pitch
+        # The first tie succeeds in MuseScore before the second one fails
+        voice_write(
+            event(1, 0, 1, 1, 62, tie=True),
+            event(2, 0, 1, 1, 62, tie=True),
+            event(3, 0, 1, 1, 70),
+        ),
         voice_write(good, event(1, 960, 1, 2, 60, 60)),
         voice_write(good, event(4, 0, 1, 1, 60)),
         voice_write(),
     ]
     results = run(all_reads() + batches + all_reads(), whole_notes(tmp_path))
-    for entry in results[4:12]:
+    for entry in results[4:13]:
         assert entry["result"].get("error"), entry
-    assert results[12:] == results[:4]
+    assert results[13:] == results[:4]
+
+
+def test_write_voice_notes_reports_pitches_it_could_not_tie(tmp_path):
+    (entry,) = run(
+        [
+            voice_write(
+                event(1, 0, 1, 1, 60, 64, tie=True), event(2, 0, 1, 1, 60)
+            )
+        ],
+        whole_notes(tmp_path),
+    )
+    assert entry["result"]["partialTies"] == [
+        {"index": 0, "tiedPitches": [60], "skippedPitches": [64]}
+    ]
 
 
 def test_a_shorter_note_leaves_a_rest_not_a_repeated_chord(tmp_path):
@@ -1395,23 +1415,27 @@ def test_set_score_title_adds_changes_and_removes(tmp_path):
         [
             title(title="Old", composer="Me", subtitle="Sub"),
             title(title="A & B <live>", subtitle=""),
+            title(title="Other"),
+            title(title="A & B <live>"),
             title(),
             title(title=3),
         ],
         whole_notes(tmp_path),
         out=out,
     )
-    first, second, empty, wrong = (r["result"] for r in results)
+    first, second, other, _, empty, wrong = (r["result"] for r in results)
     assert first["changed"] == ["title", "subtitle", "composer"]
     assert second["previous"] == {"title": "Old", "subtitle": "Sub"}
+    assert other["previous"] == {"title": "A & B <live>"}  # plain text
     assert empty.get("error") and wrong.get("error")
     from src.mscz import ScoreFile
 
     root = ScoreFile(out).root
-    texts = {
-        t.findtext("style"): "".join(t.find("text").itertext())
-        for t in root.iter("Text")
-    }
+    texts = {}
+    for text in root.iter("Text"):
+        content = text.find("text")
+        assert content is not None
+        texts[text.findtext("style")] = "".join(content.itertext())
     assert texts == {"title": "A & B <live>", "composer": "Me"}
     tags = {t.get("name"): t.text or "" for t in root.iter("metaTag")}
     assert tags["workTitle"] == "A & B <live>"

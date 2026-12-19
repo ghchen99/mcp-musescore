@@ -158,7 +158,7 @@ These steps were tested on Ubuntu with the MuseScore Studio 4.7 AppImage.
 
 ### Connect without a click
 
-Set `var autoConnect = true;` in the installed `MuseScoreBridgeState.js` and restart MuseScore: each window then connects when its score opens. It is off by default, because a connected score can be edited by any local program that reaches the broker. Copying a new version of the file resets it.
+Set `var autoConnect = true;` in the installed `MuseScoreBridgeState.js` and restart MuseScore: each window then connects when the plugin runs, which is when its score opens if **MCP panel on score open** is enabled. It is off by default, because a connected score can be edited by any local program that reaches the broker. Copying a new version of the file resets it.
 
 ### After updating
 

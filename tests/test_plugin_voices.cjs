@@ -567,6 +567,21 @@ test('lifecycle rolls back if native creation or deletion damages another voice'
   }
 });
 
+test('measure-repeat signs are refused, not left behind', () => {
+  const duration = {numerator: 1, denominator: 4};
+  for (const edit of [
+    h => h.context.clearVoiceRange(noteParams({voice: 1})),
+    h => h.context.writeVoiceElement(noteParams({voice: 1}), false),
+    h => h.context.writeVoiceNotes({staff: 0, voice: 1, events: [{measure: 1, duration, notes: [{pitch: 60}]}]}),
+  ]) {
+    const h = harness({initial: {0: [{start: 0, name: 'MeasureRepeat', subtype: 1, actualDuration: {ticks: 1920}}]}});
+    const before = h.tracks();
+    assert.match(edit(h).error, /measure-repeat/);
+    assert.equal(h.log.starts, 0);
+    assert.deepEqual(h.tracks(), before);
+  }
+});
+
 test('note lengths split into values that can be tied', () => {
   const {context} = harness();
   for (const ticks of [15, 480, 720, 1680, 1800, 1860, 1920]) assert(context.notatableTicks(ticks), String(ticks));

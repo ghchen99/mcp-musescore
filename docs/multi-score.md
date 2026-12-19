@@ -63,7 +63,7 @@ Read the target voices first: a write replaces notation at that position in the 
 
 MuseScore has four fixed voice slots per staff. `create_voice` makes an unused slot explicit with rests spanning each empty measure; it does not add a fifth voice. Regular meters usually produce a whole-measure rest; irregular meters may require several rests. `clear_voice` removes the content from a slot, not the slot itself, and rejects selected voice contents containing ties or tuplets. Writing a note can reactivate a cleared voice without a separate creation call. Voice 1 must retain sufficient rests to fill the measure.
 
-The explicit note/rest tools do not depend on the UI selection or advance the legacy cursor workflow. Existing `add_note`/`add_rest` conventions remain unchanged, and legacy `get_score` analysis still uses **0–3** voice indexes; the six new tools use **1–4**. Voice edits do not save automatically: call `save_score` when ready. Call these six tools directly; `processSequence` does **not** accept their QML actions.
+The explicit note/rest tools do not depend on the UI selection or advance the legacy cursor workflow; only adding a tie, also for a split length such as 5/8, selects the tied notes. Existing `add_note`/`add_rest` conventions remain unchanged, and legacy `get_score` analysis still uses **0–3** voice indexes; these voice tools use **1–4**. Voice edits do not save automatically: call `save_score` when ready. Call these tools directly; `processSequence` does **not** accept their QML actions.
 
 For example: “在钢琴右手第 3 小节保留第一声部旋律，在第二声部叠加两个二分音符 C4、G3，然后保存。” Or: “把右手第 5–8 小节的第 2、3 声部互换，左手保持原样。” To manage voice content: “在右手前八小节启用第二声部；清空右手第 9–12 小节的第三声部。”
 
