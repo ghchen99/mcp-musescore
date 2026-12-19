@@ -1201,6 +1201,223 @@ def test_add_voice_tie_errors_leave_the_score_unchanged(tmp_path):
     assert results[11:] == results[:4]
 
 
+def note_values(read, spelled=False):
+    """(start, ticks, pitches or names) of every event, per measure."""
+    key = "pitchName" if spelled else "pitchMidi"
+    return [
+        [
+            (
+                e["startTick"] - m["startTick"],
+                e["durationTicks"],
+                [n[key] for n in e.get("notes", [])],
+            )
+            for e in m["elements"]
+        ]
+        for m in read["measures"]
+    ]
+
+
+def event(measure, offset, numerator, denominator, *pitches, **extra):
+    return {
+        "measure": measure,
+        "offsetTicks": offset,
+        "duration": {"numerator": numerator, "denominator": denominator},
+        "notes": [p if isinstance(p, dict) else {"pitch": p} for p in pitches],
+        **extra,
+    }
+
+
+def voice_write(*events, staff=0, voice=1):
+    return {
+        "action": "writeVoiceNotes",
+        "params": {"staff": staff, "voice": voice, "events": list(events)},
+    }
+
+
+def voice_edit(action, measure, offset, numerator, denominator, **extra):
+    return {
+        "action": action,
+        "params": {
+            "staff": 0,
+            "voice": 1,
+            "measure": measure,
+            "offsetTicks": offset,
+            "duration": {"numerator": numerator, "denominator": denominator},
+            **extra,
+        },
+    }
+
+
+def whole_notes(tmp_path):
+    bars = [[xml_chord("whole", 60, 64, 67)]] * 3
+    return piano_score(tmp_path, bars, [[xml_chord("whole", 48)]] * 3)
+
+
+def test_write_voice_notes_writes_chords_splits_spells_and_ties(tmp_path):
+    results = run(
+        all_reads()
+        + [
+            voice_write(
+                # Out of order; bar 1 gets 5/8 + 3/8, tied over the barline
+                event(2, 0, 1, 4, 59, 65, tie=False),
+                event(1, 1200, 3, 8, {"pitch": 59, "tpc": 7}, 65, tie=True),
+                event(1, 0, 5, 8, 62, 66),
+                event(2, 480, 1, 4),
+                *[event(2, 960 + 120 * i, 1, 16, 72 + i) for i in range(8)],
+            ),
+            # An empty voice, starting off the beat
+            voice_write(event(3, 720, 1, 8, 50), voice=2),
+        ]
+        + all_reads()
+        + [{"action": "undo", "params": {}}] * 2
+        + all_reads(),
+        whole_notes(tmp_path),
+    )
+    written, second = results[4]["result"], results[5]["result"]
+    assert written.get("success") and second.get("success"), (written, second)
+    assert written["splitEvents"] == [{"index": 2, "pieces": [960, 240]}]
+    voice_1, voice_2, *left = (r["result"] for r in results[6:10])
+    assert note_values(voice_1) == [
+        [(0, 960, [62, 66]), (960, 240, [62, 66]), (1200, 720, [59, 65])],
+        [(0, 480, [59, 65]), (480, 480, [])]
+        + [(960 + 120 * i, 120, [72 + i]) for i in range(8)],
+        [(0, 1920, [60, 64, 67])],
+    ]
+    assert note_values(voice_1, spelled=True)[0][2][2] == ["Cb", "F"]
+    bar_1, bar_2, _ = (m["elements"] for m in voice_1["measures"])
+    assert ties(bar_1[0]) == {62: (True, False), 66: (True, False)}
+    assert ties(bar_1[1]) == {62: (False, True), 66: (False, True)}
+    assert ties(bar_1[2]) == {59: (True, False), 65: (True, False)}
+    assert ties(bar_2[0]) == {59: (False, True), 65: (False, True)}
+    assert (720, 240, [50]) in note_values(voice_2)[2]
+    assert [{"action": "getVoiceContent", "result": r} for r in left] == (
+        results[2:4]
+    )
+    assert results[12:] == results[:4]  # each batch is one undo step
+
+
+def test_write_voice_notes_is_all_or_nothing(tmp_path):
+    good = event(1, 0, 1, 2, 62)
+    batches = [
+        voice_write(good, event(1, 480, 1, 2, 64)),  # overlap
+        voice_write(good, event(1, 960, 3, 4, 64)),  # across the barline
+        voice_write(good, event(2, 960, 1, 2, 64)),  # inside a held note
+        voice_write(good, event(3, 0, 1, 1, 60, tie=True)),  # no next chord
+        voice_write(good, event(2, 0, 1, 1, 61, tie=True)),  # no common pitch
+        voice_write(good, event(1, 960, 1, 2, 60, 60)),
+        voice_write(good, event(4, 0, 1, 1, 60)),
+        voice_write(),
+    ]
+    results = run(all_reads() + batches + all_reads(), whole_notes(tmp_path))
+    for entry in results[4:12]:
+        assert entry["result"].get("error"), entry
+    assert results[12:] == results[:4]
+
+
+def test_a_shorter_note_leaves_a_rest_not_a_repeated_chord(tmp_path):
+    results = run(
+        [
+            voice_edit("addVoiceNote", 1, 0, 1, 2, pitch=62),
+            voice_edit("addVoiceNote", 2, 0, 5, 8, pitch=66, tpc=8),
+            voice_edit("addVoiceRest", 3, 0, 1, 4),
+            voice_read(voice=1),
+        ],
+        whole_notes(tmp_path),
+    )
+    assert results[1]["result"]["splitInto"] == [960, 240]
+    read = results[3]["result"]
+    sounding = [[e for e in bar if e[2]] for bar in note_values(read)]
+    assert sounding == [
+        [(0, 960, [62])],
+        [(0, 960, [66]), (960, 240, [66])],
+        [],
+    ]
+    assert note_values(read, spelled=True)[1][0][2] == ["Gb"]
+
+
+def test_clear_voice_range_shortens_and_removes(tmp_path):
+    results = run(
+        [
+            voice_edit("clearVoiceRange", 1, 960, 1, 2),  # shortens the whole
+            voice_edit("clearVoiceRange", 2, 0, 1, 4),  # removes it entirely
+            voice_edit("clearVoiceRange", 3, 480, 1, 4),  # inside: refused
+            voice_edit("clearVoiceRange", 3, 1200, 3, 8),  # 5/8 left: refused
+            voice_read(voice=1),
+        ],
+        whole_notes(tmp_path),
+    )
+    shortened, removed, inside, odd, read = (r["result"] for r in results)
+    assert (shortened["shortenedChords"], shortened["removedChords"]) == (1, 0)
+    assert (removed["shortenedChords"], removed["removedChords"]) == (0, 1)
+    assert inside.get("error") and odd.get("error")
+    chords = [[e for e in bar if e[2]] for bar in note_values(read)]
+    assert chords == [
+        [(0, 960, [60, 64, 67])],
+        [],
+        [(0, 1920, [60, 64, 67])],
+    ]
+
+
+def test_remove_voice_tie(tmp_path):
+    def untie(**extra):
+        return {
+            "action": "removeVoiceTie",
+            "params": {"staff": 0, "voice": 1, "measure": 1, **extra},
+        }
+
+    tie = voice_tie(1, voice=1)
+    results = run(
+        all_reads()
+        + [tie, untie(pitches=[64, 72]), voice_read(voice=1)]
+        + [untie(), untie()]
+        + all_reads(),
+        whole_notes(tmp_path),
+    )
+    _, partial, read, rest, none_left = (r["result"] for r in results[4:9])
+    assert (partial["untiedPitches"], partial["notTied"]) == ([64], [72])
+    assert ties(read["measures"][0]["elements"][0]) == {
+        60: (True, False),
+        64: (False, False),
+        67: (True, False),
+    }
+    assert rest["untiedPitches"] == [60, 67]
+    assert "No tie" in none_left["error"]
+    assert results[9:] == results[:4]
+
+
+def test_set_score_title_adds_changes_and_removes(tmp_path):
+    out = tmp_path / "out.mscz"
+
+    def title(**fields):
+        return {"action": "setScoreTitle", "params": fields}
+
+    results = run(
+        [
+            title(title="Old", composer="Me", subtitle="Sub"),
+            title(title="A & B <live>", subtitle=""),
+            title(),
+            title(title=3),
+        ],
+        whole_notes(tmp_path),
+        out=out,
+    )
+    first, second, empty, wrong = (r["result"] for r in results)
+    assert first["changed"] == ["title", "subtitle", "composer"]
+    assert second["previous"] == {"title": "Old", "subtitle": "Sub"}
+    assert empty.get("error") and wrong.get("error")
+    from src.mscz import ScoreFile
+
+    root = ScoreFile(out).root
+    texts = {
+        t.findtext("style"): "".join(t.find("text").itertext())
+        for t in root.iter("Text")
+    }
+    assert texts == {"title": "A & B <live>", "composer": "Me"}
+    tags = {t.get("name"): t.text or "" for t in root.iter("metaTag")}
+    assert tags["workTitle"] == "A & B <live>"
+    assert tags["composer"] == "Me"
+
+
 REST_BAR = (
     "<Rest><durationType>measure</durationType><duration>4/4</duration></Rest>"
 )

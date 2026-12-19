@@ -53,6 +53,10 @@ These tools address independent rhythms in voices **1–4 on the same staff**. A
 | `add_voice_note` | Write a `pitch` and `duration` at explicit `staff`, `voice`, `measure`, and `offset_ticks`. `add_to_chord=true` stacks a pitch only on a chord with the same exact onset and duration. |
 | `add_voice_rest` | Write a rest at the same explicit position in the chosen voice. |
 | `add_voice_tie` | Tie the chord at `staff`, `voice`, `measure`, `offset_ticks` to the same `pitches` (default: all common ones) in the directly following chord of that voice, also across a barline. Both chords must exist. Add ties last: the other voice tools reject tied notes. |
+| `remove_voice_tie` | Remove the ties that start at a chord; the notes stay. |
+| `find_voice_tie_candidates` | List repeated pitches that could be tied, without an edit. |
+| `write_voice_notes` | Write many notes, chords and rests in one call and one undo step. |
+| `clear_voice_range` | Turn part of a measure into rests. |
 | `exchange_voices` | Exchange `voice_a` and `voice_b` within one `staff` over an inclusive range of complete measures; omitting `last_measure` includes the rest of the score. Use the full score, not an extracted part. |
 
 Read the target voices first: a write replaces notation at that position in the chosen voice. Other voices and staves are checked for unintended changes. Each write must fit inside one measure. Overlapping tuplets or tied notes, and insertion inside an existing sustained note, are rejected. A new onset inside a rest/gap is created by splitting the preceding silence; this requires a 1/128-note grid (15 ticks with the current division). Duration is a positive `{numerator, denominator}` fraction with a power-of-two denominator and a whole number of ticks, up to four whole notes and bounded by the current measure. Drum-staff voice behavior has not been validated.

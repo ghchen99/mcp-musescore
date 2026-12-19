@@ -62,12 +62,48 @@ def setup_connection_tools(mcp: FastMCP, client: MuseScoreClient) -> None:
             return await client.select_instance(instance_id)
 
     @mcp.tool(
-        description="Connect to the local MuseScore broker, then list and select an instance.",
+        description=(
+            "Connect to the local MuseScore broker and report what it is attached to: each connected score with its "
+            "instance ID, name, file path and whether it has unsaved changes. With no connected score, says what "
+            "to do in MuseScore. Does not change the selection."
+        ),
         tags={"connection"},
     )
     async def connect_to_musescore():
         result = await client.connect()
-        return {"success": result}
+        if not result or not isinstance(client, MultiMuseScoreClient):
+            return {"success": result}
+        listing = await client.list_instances()
+        if "error" in listing:
+            return {"success": False, "message": listing["error"]}
+        scores = []
+        for instance in listing["instances"]:
+            entry = {
+                key: instance.get(key)
+                for key in ("instance_id", "name", "title", "numMeasures")
+            }
+            if instance.get("scoreId"):
+                reply = await client.send_command(
+                    "getFileInfo", instance_id=instance["instance_id"]
+                )
+                info = reply.get("result")
+                if isinstance(info, dict) and "error" not in info:
+                    # The listing has the title from when the score connected.
+                    entry["title"] = info.get("title", entry["title"])
+                    entry["path"] = info.get("path")
+                    entry["modified"] = info.get("modified")
+            scores.append(entry)
+        report = {
+            "success": True,
+            "scores": scores,
+            "selected_instance_id": listing["selected_instance_id"],
+        }
+        if not scores:
+            report["message"] = (
+                "The broker runs, but no MuseScore window is connected. Open a score in MuseScore and click "
+                "启动桥接 on the MCP tab, or set autoConnect in MuseScoreBridgeState.js to skip that click."
+            )
+        return report
 
     @mcp.tool(
         description="Ping the MuseScore WebSocket API to check connection.",

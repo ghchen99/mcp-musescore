@@ -567,6 +567,24 @@ test('lifecycle rolls back if native creation or deletion damages another voice'
   }
 });
 
+test('note lengths split into values that can be tied', () => {
+  const {context} = harness();
+  for (const ticks of [15, 480, 720, 1680, 1800, 1860, 1920]) assert(context.notatableTicks(ticks), String(ticks));
+  for (const ticks of [7, 600, 1080, 1200]) assert(!context.notatableTicks(ticks), String(ticks));
+  assert.deepEqual(clone(context.notatablePieces(0, 1200)), [960, 240]);
+  assert.deepEqual(clone(context.notatablePieces(240, 1200)), [240, 960]);
+});
+
+test('a batch that goes wrong in MuseScore is rolled back whole', () => {
+  const h = harness({initial: {0: [chord(0, 1920, 72)], 1: [chord(0, 1920, 60)]}});
+  const before = h.tracks();
+  const events = [0, 960].map(offsetTicks => ({measure: 1, offsetTicks, duration: {numerator: 1, denominator: 2}, notes: [{pitch: 62}]}));
+  h.behavior.afterWrite = (track, tick) => {if (tick === 960) h.at(0, 0).notes[0].pitch = 1;};
+  assert.match(h.context.writeVoiceNotes({staff: 0, voice: 2, events}).error, /another voice/);
+  assert.deepEqual(h.log.ends, [true]);
+  assert.deepEqual(h.tracks(), before);
+});
+
 const tieParams = (overrides = {}) => ({staff: 0, voice: 2, measure: 1, offsetTicks: 960, ...overrides});
 const notes = (...pitches) => ({notes: pitches.map(pitch => ({pitch, tpc: 14}))});
 const tieScore = () => harness({initial: {

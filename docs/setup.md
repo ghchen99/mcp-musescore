@@ -156,6 +156,10 @@ These steps were tested on Ubuntu with the MuseScore Studio 4.7 AppImage.
 2. Call `list_musescore_instances` to start the local broker on port 8766 and discover scores.
 3. Use `select_musescore_instance` to choose the editing target.
 
+### Connect without a click
+
+Set `var autoConnect = true;` in the installed `MuseScoreBridgeState.js` and restart MuseScore: each window then connects when its score opens. It is off by default, because a connected score can be edited by any local program that reaches the broker. Copying a new version of the file resets it.
+
 ### After updating
 
 Both halves load their code once, at startup:
