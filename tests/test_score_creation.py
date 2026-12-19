@@ -357,7 +357,7 @@ def test_no_connection_reports_launched_without_relaunch(
     result = asyncio.run(launcher.open_score(path))
     assert result["status"] == "launched" and not result["ready"]
     assert "not confirmed" in result["message"]
-    assert "启动桥接" in result["message"]
+    assert "Start bridge (启动桥接)" in result["message"]
     assert len(calls) == 1
 
 

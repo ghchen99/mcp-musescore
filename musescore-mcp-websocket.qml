@@ -77,12 +77,25 @@ MuseScore {
         catch (e) { console.log("MuseScore MCP score metadata unavailable: " + e.toString()); return null; }
     }
 
+    // The MCP panel is in Chinese when that is the first interface language,
+    // and in English otherwise. Locale.name is only the fallback: on macOS it
+    // follows the region format, not the language.
+    function panelText(chinese, english) {
+        var locale = Qt.locale();
+        var languages = locale.uiLanguages;
+        var language = languages && languages.length ? languages[0] : locale.name;
+        return /^zh\b|^zh_/i.test(language) ? chinese : english;
+    }
+
     function connectionStatusText() {
-        if (!bridgeRunning) return "桥接已停止";
-        if (registrationConfirmed) return observedScoreId ? "已连接当前乐谱" : "已连接，等待打开乐谱";
-        if (socketId >= 0) return "正在注册桥接…";
-        if (socketConnecting) return "正在连接本地服务…";
-        return "正在等待本地服务响应…";
+        if (!bridgeRunning) return panelText("桥接已停止", "Bridge stopped");
+        if (registrationConfirmed) {
+            return observedScoreId ? panelText("已连接当前乐谱", "Connected to this score")
+                                   : panelText("已连接，等待打开乐谱", "Connected, waiting for a score");
+        }
+        if (socketId >= 0) return panelText("正在注册桥接…", "Registering the bridge…");
+        if (socketConnecting) return panelText("正在连接本地服务…", "Connecting to the local broker…");
+        return panelText("正在等待本地服务响应…", "Waiting for the local broker…");
     }
 
     function sendPacket(packet) {

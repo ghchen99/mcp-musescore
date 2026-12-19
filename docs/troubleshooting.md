@@ -6,7 +6,7 @@
 ## Connection Issues
 - **"Not connected to MuseScore"** (the plugin's server can't be reached):
   - Ensure MuseScore is running with a score open
-  - Click **启动桥接** on the left MCP tab
+  - Click **Start bridge** (启动桥接) on the left MCP tab
   - Check the broker log at `.runtime/broker.log` for a conflict on port 8766
 - **"MuseScore did not answer within 60 s"**: the plugin received the command but sent no reply. MuseScore is usually showing a dialog (a save prompt, an import report) or is still busy; close the dialog and try again. For commands that really take longer, raise the limit with the environment variable `MUSESCORE_TIMEOUT` (in seconds) in the server's configuration
 - **"The connection to MuseScore was lost after sending …"**: the command reached MuseScore, but its reply did not come back, so it may or may not have been applied. It is not sent again automatically, to avoid applying it twice: check the score (or `get_score`) before repeating it

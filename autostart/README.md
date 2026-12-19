@@ -5,7 +5,7 @@ In MuseScore Studio 4.7.8 on Windows, **Home → Plugins → Enabled** lists two
 - **MCP panel on score open** runs after a score opens and dispatches the main plugin action.
 - **MuseScore MCP (multi-score)** creates the **MCP** tab alongside Properties, Layout and Palettes or brings the existing panel back. Use **Plugins → MuseScore MCP (multi-score)** to reopen a closed panel.
 
-Only **启动桥接** starts a connection. Closing the panel leaves the bridge running in this process. **停止** disconnects it. To open the panel manually every time, disable only **MCP panel on score open**.
+Only **Start bridge** (启动桥接) starts a connection. Closing the panel leaves the bridge running in this process. **Stop** (停止) disconnects it. To open the panel manually every time, disable only **MCP panel on score open**.
 
 ## Installation
 
@@ -36,4 +36,4 @@ The [legacy loader](https://github.com/musescore/MuseScore/blob/v4.7.8/src/frame
 
 ## Verification
 
-Test both starting MuseScore with a file and opening a recent file from Home. A saved layout can log `Couldn't find dock widget "MuseScoreMcpDockPanel"` before the hook creates it. Check that the **MCP** tab appears in the left sidebar in Score and initially shows **桥接已停止**. Click **启动桥接**, select the test instance, close the dock, and confirm a ping still succeeds. Reopen through Plugins and verify **停止** removes the instance from the broker.
+Test both starting MuseScore with a file and opening a recent file from Home. A saved layout can log `Couldn't find dock widget "MuseScoreMcpDockPanel"` before the hook creates it. Check that the **MCP** tab appears in the left sidebar in Score and initially shows **Bridge stopped** (桥接已停止). Click **Start bridge** (启动桥接), select the test instance, close the dock, and confirm a ping still succeeds. Reopen through Plugins and verify **Stop** (停止) removes the instance from the broker.

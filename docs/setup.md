@@ -152,7 +152,7 @@ These steps were tested on Ubuntu with the MuseScore Studio 4.7 AppImage.
 
 ### Order of Operations
 
-1. Open a score and click **启动桥接** in the **MCP** tab in the left sidebar.
+1. Open a score and click **Start bridge** (启动桥接) in the **MCP** tab in the left sidebar.
 2. Call `list_musescore_instances` to start the local broker on port 8766 and discover scores.
 3. Use `select_musescore_instance` to choose the editing target.
 
@@ -160,7 +160,7 @@ These steps were tested on Ubuntu with the MuseScore Studio 4.7 AppImage.
 
 Both halves load their code once, at startup:
 
-- **Plugin changes** (`musescore-mcp-websocket.qml`): update the installed copies, restart MuseScore, open a score and click **启动桥接** on the **MCP** tab.
+- **Plugin changes** (`musescore-mcp-websocket.qml`): update the installed copies, restart MuseScore, open a score and click **Start bridge** (启动桥接) on the **MCP** tab.
 - **Server changes** (`server.py`, `src/`): quit Claude Desktop completely (File → Quit, not just closing the window; on Linux it may keep running in the tray) and start it again, then open a new chat so it fetches the new tool list.
 
 ## Sample Music

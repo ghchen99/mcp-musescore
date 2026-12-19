@@ -11,11 +11,11 @@ MuseScore windows → musescore-mcp-multi.qml → /plugin
 ## Startup
 
 1. Enable **MuseScore MCP (multi-score)** and **MCP panel on score open** in Home → Plugins.
-2. Open a score and click **启动桥接** in the **MCP** tab next to Properties, Layout and Palettes. Repeat in each window that should be connected.
+2. Open a score and click **Start bridge** (启动桥接) in the **MCP** tab next to Properties, Layout and Palettes. Repeat in each window that should be connected.
 3. Call `list_musescore_instances` through the stdio server. This can start the broker. Allow time for the plugin to reconnect.
 4. Select the instance with `select_musescore_instance`, then verify it with `ping_musescore` and `get_score`.
 
-Closing the tab leaves the bridge running. Reopen it from **Plugins → MuseScore MCP (multi-score)**. Click **停止** to disconnect that window.
+Closing the tab leaves the bridge running. Reopen it from **Plugins → MuseScore MCP (multi-score)**. Click **Stop** (停止) to disconnect that window.
 
 ## Routing
 
