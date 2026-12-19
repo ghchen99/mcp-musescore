@@ -144,6 +144,17 @@ function harness({lengths = [1920, 1920, 1920], nstaves = 2, initial = {}} = {})
       };
     },
   };
+  selection.select = (note, add) => {selection.notes = add ? [...selection.notes, note] : [note];};
+  // Tie a selected note to its pitch in the next event of its own track.
+  function nativeTie(note) {
+    for (const track of Object.keys(tracks)) {
+      const index = events(track).findIndex(event => event.notes && event.notes.includes(note));
+      if (index < 0) continue;
+      const target = events(track)[index + 1].notes.find(other => other.pitch === note.pitch);
+      note.tieForward = {};
+      target.tieBack = {};
+    }
+  }
   const originalSelectionState = {startStaff: 1, endStaff: 2, startTick: 111, elements: []};
   const context = vm.createContext({
     console, curScore: score, division: 480, selectionState: clone(originalSelectionState),
@@ -174,6 +185,10 @@ function harness({lengths = [1920, 1920, 1920], nstaves = 2, initial = {}} = {})
     },
     cmd(action) {
       log.commands.push(action);
+      if (action === 'tie') {
+        if (!behavior.tieNoop) behavior.tie ? behavior.tie() : selection.notes.forEach(nativeTie);
+        return;
+      }
       assert.match(action, /^voice-x[1-4][1-4]$/);
       if (behavior.exchangeNoop) return;
       const start = selection.startSegment.tick;
@@ -547,6 +562,116 @@ test('lifecycle rolls back if native creation or deletion damages another voice'
     if (clear) h.behavior.afterRemove = corrupt;
     else h.behavior.afterWrite = corrupt;
     assert.match(h.context.changeVoiceContents({staff: 0, voice: 2, lastMeasure: 1}, clear).error, /Another voice or staff/);
+    assert.deepEqual(h.log.ends, [true]);
+    assert.deepEqual(h.tracks(), before);
+  }
+});
+
+test('measure-repeat signs are refused, not left behind', () => {
+  const duration = {numerator: 1, denominator: 4};
+  for (const edit of [
+    h => h.context.clearVoiceRange(noteParams({voice: 1})),
+    h => h.context.writeVoiceElement(noteParams({voice: 1}), false),
+    h => h.context.writeVoiceNotes({staff: 0, voice: 1, events: [{measure: 1, duration, notes: [{pitch: 60}]}]}),
+  ]) {
+    const h = harness({initial: {0: [{start: 0, name: 'MeasureRepeat', subtype: 1, actualDuration: {ticks: 1920}}]}});
+    const before = h.tracks();
+    assert.match(edit(h).error, /measure-repeat/);
+    assert.equal(h.log.starts, 0);
+    assert.deepEqual(h.tracks(), before);
+  }
+});
+
+test('note lengths split into values that can be tied', () => {
+  const {context} = harness();
+  for (const ticks of [15, 480, 720, 1680, 1800, 1860, 1920]) assert(context.notatableTicks(ticks), String(ticks));
+  for (const ticks of [7, 600, 1080, 1200]) assert(!context.notatableTicks(ticks), String(ticks));
+  assert.deepEqual(clone(context.notatablePieces(0, 1200)), [960, 240]);
+  assert.deepEqual(clone(context.notatablePieces(240, 1200)), [240, 960]);
+});
+
+test('a batch that goes wrong in MuseScore is rolled back whole', () => {
+  const h = harness({initial: {0: [chord(0, 1920, 72)], 1: [chord(0, 1920, 60)]}});
+  const before = h.tracks();
+  const events = [0, 960].map(offsetTicks => ({measure: 1, offsetTicks, duration: {numerator: 1, denominator: 2}, notes: [{pitch: 62}]}));
+  h.behavior.afterWrite = (track, tick) => {if (tick === 960) h.at(0, 0).notes[0].pitch = 1;};
+  assert.match(h.context.writeVoiceNotes({staff: 0, voice: 2, events}).error, /another voice/);
+  assert.deepEqual(h.log.ends, [true]);
+  assert.deepEqual(h.tracks(), before);
+});
+
+const tieParams = (overrides = {}) => ({staff: 0, voice: 2, measure: 1, offsetTicks: 960, ...overrides});
+const notes = (...pitches) => ({notes: pitches.map(pitch => ({pitch, tpc: 14}))});
+const tieScore = () => harness({initial: {
+  0: [chord(0, 1920, 64), chord(1920, 1920, 64)],
+  1: [chord(0, 960, 60), chord(960, 960, 0, notes(60, 64, 67)), chord(1920, 960, 0, notes(60, 64, 69)), rest(2880, 960)],
+}});
+
+test('a voice tie crosses the barline, stays in its voice and is one edit', () => {
+  const h = tieScore();
+  const other = clone(h.events(0));
+  const result = h.context.addVoiceTie(tieParams());
+  assert.equal(result.success, true, result.error);
+  assert.deepEqual(clone(result.tiedPitches), [60, 64]);
+  assert.deepEqual(clone(result.skippedPitches), [67]);
+  assert.deepEqual([result.nextMeasure, result.nextOffsetTicks], [2, 0]);
+  assert.deepEqual(h.at(1, 960).notes.map(note => !!note.tieForward), [true, true, false]);
+  assert.deepEqual(h.at(1, 1920).notes.map(note => !!note.tieBack), [true, true, false]);
+  assert.deepEqual(h.events(0), other);
+  assert.deepEqual(h.log.ends, [false]);
+  const again = h.context.addVoiceTie(tieParams());
+  assert.deepEqual(clone(again.alreadyTied), [60, 64]);
+  assert.deepEqual(h.log.commands, ['tie']);
+});
+
+test('a voice tie can be limited to given pitches', () => {
+  const h = tieScore();
+  const result = h.context.addVoiceTie(tieParams({pitches: [64, 67]}));
+  assert.deepEqual(clone(result.tiedPitches), [64]);
+  assert.deepEqual(clone(result.skippedPitches), [67]);
+  assert.deepEqual(h.at(1, 960).notes.map(note => !!note.tieForward), [false, true, false]);
+});
+
+test('impossible voice ties never reach the native tie command', () => {
+  for (const overrides of [
+    {pitches: [67]}, {pitches: []}, {pitches: [128]}, {pitches: 60}, {offsetTicks: 480}, {offsetTicks: 1920},
+    {voice: 3}, {voice: 0}, {staff: 2}, {measure: 0}, {measure: 4}, {measure: 2, offsetTicks: 0}, {measure: 2},
+  ]) {
+    const h = tieScore();
+    const before = h.tracks();
+    assert(h.context.addVoiceTie(tieParams(overrides)).error, JSON.stringify(overrides));
+    assert.deepEqual(h.log.commands, []);
+    assert.deepEqual(h.tracks(), before);
+  }
+});
+
+test('a gap before the next chord or a tie to another note is rejected', () => {
+  const gap = harness({initial: {1: [chord(0, 480, 60), chord(960, 480, 60)]}});
+  assert.match(gap.context.addVoiceTie(tieParams({offsetTicks: 0})).error, /directly follows/);
+  const elsewhere = tieScore();
+  elsewhere.at(1, 960).notes[0].tieForward = {};
+  assert.match(elsewhere.context.addVoiceTie(tieParams()).error, /different note/);
+  assert.equal(elsewhere.log.starts, 0);
+});
+
+test('a native tie that does nothing, misses the voice or changes music is rolled back', () => {
+  const corruptions = [
+    h => {h.behavior.tieNoop = true;},
+    h => {h.behavior.tie = () => {h.at(1, 960).notes.forEach(note => {note.tieForward = {};});};},
+    h => {h.behavior.tie = () => {
+      for (const i of [0, 1]) {h.at(1, 960).notes[i].tieForward = {}; h.at(1, 1920).notes[i].tieBack = {};}
+      h.at(1, 1920).actualDuration.ticks = 480;
+    };},
+    h => {h.behavior.tie = () => {
+      for (const i of [0, 1]) {h.at(1, 960).notes[i].tieForward = {}; h.at(1, 1920).notes[i].tieBack = {};}
+      h.at(0, 1920).notes[0].tieBack = {};
+    };},
+  ];
+  for (const corrupt of corruptions) {
+    const h = tieScore();
+    const before = h.tracks();
+    corrupt(h);
+    assert(h.context.addVoiceTie(tieParams()).error);
     assert.deepEqual(h.log.ends, [true]);
     assert.deepEqual(h.tracks(), before);
   }

@@ -137,6 +137,30 @@ def invoke(name, arguments):
             },
         ),
         (
+            "add_voice_tie",
+            {"staff": 0, "voice": 2, "measure": 5},
+            "addVoiceTie",
+            {"staff": 0, "voice": 2, "measure": 5, "offsetTicks": 0},
+        ),
+        (
+            "add_voice_tie",
+            {
+                "staff": 1,
+                "voice": 1,
+                "measure": 15,
+                "offset_ticks": 960,
+                "pitches": [48, 55],
+            },
+            "addVoiceTie",
+            {
+                "staff": 1,
+                "voice": 1,
+                "measure": 15,
+                "offsetTicks": 960,
+                "pitches": [48, 55],
+            },
+        ),
+        (
             "exchange_voices",
             {"staff": 0, "voice_a": 1, "voice_b": 4},
             "exchangeVoices",
@@ -244,6 +268,26 @@ def test_invalid_note_cannot_reach_selected_document(updates):
             },
         ),
         ("add_voice_rest", {"staff": 0, "voice": 5, "measure": 1}),
+        ("add_voice_tie", {"staff": -1, "voice": 1, "measure": 1}),
+        ("add_voice_tie", {"staff": 0, "voice": 0, "measure": 1}),
+        ("add_voice_tie", {"staff": 0, "voice": 5, "measure": 1}),
+        ("add_voice_tie", {"staff": 0, "voice": 1, "measure": 0}),
+        (
+            "add_voice_tie",
+            {"staff": 0, "voice": 1, "measure": 1, "offset_ticks": -1},
+        ),
+        (
+            "add_voice_tie",
+            {"staff": 0, "voice": 1, "measure": 1, "pitches": []},
+        ),
+        (
+            "add_voice_tie",
+            {"staff": 0, "voice": 1, "measure": 1, "pitches": [60, 128]},
+        ),
+        (
+            "add_voice_tie",
+            {"staff": 0, "voice": 1, "measure": 1, "pitches": [True]},
+        ),
         ("add_voice_rest", {"staff": 0, "voice": 2, "measure": 0}),
         (
             "add_voice_rest",
@@ -302,6 +346,7 @@ def test_voice_tools_describe_indices_replacement_and_save_behavior():
         "clear_voice",
         "add_voice_note",
         "add_voice_rest",
+        "add_voice_tie",
         "exchange_voices",
     }
     assert voice_names <= tools.keys()
@@ -320,6 +365,10 @@ def test_voice_tools_describe_indices_replacement_and_save_behavior():
         assert "get_voice_content" in description
         assert "Does not save" in description
         assert "tuplets or tied notes" in description
+    tie = tools["add_voice_tie"]
+    assert "across a barline" in tie.description
+    assert "Does not save" in tie.description
+    assert tie.annotations.destructive_hint is False
     for name in {"create_voice", "clear_voice"}:
         description = tools[name].description
         assert "get_voice_content" in description
@@ -338,3 +387,162 @@ def test_voice_tools_describe_indices_replacement_and_save_behavior():
     assert server.mcp.instructions
     assert "voices 1–4" in server.mcp.instructions
     assert "get_voice_content" in server.mcp.instructions
+
+
+HALF = {"numerator": 1, "denominator": 2}
+
+
+def test_write_voice_notes_converts_names_to_pitch_and_spelling():
+    plugin, result = invoke(
+        "write_voice_notes",
+        {
+            "staff": 0,
+            "voice": 2,
+            "events": [
+                {
+                    "measure": 5,
+                    "duration": HALF,
+                    "pitches": ["Cb3", "B3", 60],
+                },
+                {
+                    "measure": 5,
+                    "offset_ticks": 960,
+                    "duration": HALF,
+                    "pitches": ["F##4"],
+                    "tie": True,
+                },
+                {"measure": 6, "duration": HALF, "pitches": []},
+            ],
+        },
+    )
+    assert not result.is_error
+    ((action, params),) = plugin.calls
+    assert action == "writeVoiceNotes"
+    assert [e["notes"] for e in params["events"]] == [
+        [{"pitch": 47, "tpc": 7}, {"pitch": 59, "tpc": 19}, {"pitch": 60}],
+        [{"pitch": 67, "tpc": 27}],
+        [],
+    ]
+    assert [e["tie"] for e in params["events"]] == [False, True, False]
+    assert [e["offsetTicks"] for e in params["events"]] == [0, 960, 0]
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {},
+        {"measure": 1, "duration": HALF},
+        {"measure": 0, "duration": HALF, "pitches": [60]},
+        {"measure": 1, "duration": HALF, "pitches": [128]},
+        {"measure": 1, "duration": HALF, "pitches": ["H4"]},
+        {"measure": 1, "duration": HALF, "pitches": ["C-2"]},
+        {"measure": 1, "duration": HALF, "pitches": ["B2", "Cb3"]},
+        {"measure": 1, "duration": HALF, "pitches": 60},
+        {"measure": 1, "duration": HALF, "pitches": [], "tie": True},
+        {"measure": 1, "duration": HALF, "pitches": [60], "tie": 1},
+        {"measure": 1, "duration": HALF, "pitches": [60], "offset": 480},
+    ],
+)
+def test_one_invalid_event_stops_the_whole_batch(event):
+    good = {"measure": 1, "duration": HALF, "pitches": [60]}
+    plugin, result = invoke(
+        "write_voice_notes",
+        {"staff": 0, "voice": 1, "events": [good, event]},
+    )
+    assert result.is_error and "events[1]" in result.content[0].text
+    assert not plugin.calls
+
+
+def test_add_voice_note_takes_a_note_name():
+    plugin, result = invoke(
+        "add_voice_note",
+        {"staff": 0, "voice": 1, "measure": 1, "pitch": "Gb4"},
+    )
+    assert not result.is_error
+    assert plugin.calls[0][1]["pitch"] == 66
+    assert plugin.calls[0][1]["tpc"] == 8
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"status": "error", "message": "no room", "result": {"error": "x"}},
+        {"error": "Select a score"},
+    ],
+)
+def test_a_failed_voice_command_is_a_tool_error(reply):
+    class Failing(Plugin):
+        async def send_command(self, action, params=None):
+            return reply
+
+    async def call():
+        async with Client(server.create_server(Failing())) as client:
+            return await client.call_tool(
+                "add_voice_note",
+                {"staff": 0, "voice": 1, "measure": 1, "pitch": 60},
+                raise_on_error=False,
+            )
+
+    assert asyncio.run(call()).is_error
+
+
+def test_find_voice_tie_candidates_lists_without_editing():
+    def chord(start, ticks, *pitches, tied=()):
+        return {
+            "name": "Chord",
+            "startTick": start,
+            "durationTicks": ticks,
+            "notes": [
+                {"pitchMidi": p, **({"tieForward": True} if p in tied else {})}
+                for p in pitches
+            ],
+        }
+
+    class Reading(Plugin):
+        async def send_command(self, action, params=None):
+            self.calls.append((action, params))
+            bars = [
+                [chord(0, 960, 60), chord(960, 960, 60, 64, 67, tied=[64])],
+                [chord(1920, 480, 60, 64), chord(2880, 960, 60)],
+                [chord(3840, 1920, 60)],
+            ]
+            return {
+                "status": "success",
+                "result": {
+                    "measures": [
+                        {"measure": i + 1, "startTick": 1920 * i, "elements": b}
+                        for i, b in enumerate(bars)
+                    ]
+                },
+            }
+
+    def find(**arguments):
+        plugin = Reading()
+
+        async def call():
+            async with Client(server.create_server(plugin)) as client:
+                return await client.call_tool(
+                    "find_voice_tie_candidates",
+                    {"staff": 0, "voice": 1, **arguments},
+                )
+
+        data = asyncio.run(call()).data
+        assert [action for action, _ in plugin.calls] == ["getVoiceContent"]
+        return [
+            (c["measure"], c["offset_ticks"], c["pitches"])
+            for c in data["candidates"]
+        ]
+
+    assert find() == [(1, 960, [60]), (2, 960, [60])]
+    assert find(last_measure=1) == [(1, 960, [60])]
+    assert find(barlines_only=False) == [
+        (1, 0, [60]),
+        (1, 960, [60]),
+        (2, 960, [60]),
+    ]
+
+
+def test_set_score_title_sends_only_the_given_fields():
+    plugin, result = invoke("set_score_title", {"title": "T", "composer": ""})
+    assert not result.is_error
+    assert plugin.calls == [("setScoreTitle", {"title": "T", "composer": ""})]

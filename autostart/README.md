@@ -5,7 +5,7 @@ In MuseScore Studio 4.7.8 on Windows, **Home → Plugins → Enabled** lists two
 - **MCP panel on score open** runs after a score opens and dispatches the main plugin action.
 - **MuseScore MCP (multi-score)** creates the **MCP** tab alongside Properties, Layout and Palettes or brings the existing panel back. Use **Plugins → MuseScore MCP (multi-score)** to reopen a closed panel.
 
-Only **启动桥接** starts a connection. Closing the panel leaves the bridge running in this process. **停止** disconnects it. To open the panel manually every time, disable only **MCP panel on score open**.
+Only **启动桥接** starts a connection, unless `autoConnect` is set in `MuseScoreBridgeState.js` (see [setup](../docs/setup.md#connect-without-a-click)). Closing the panel leaves the bridge running in this process. **停止** disconnects it. To open the panel manually every time, disable only **MCP panel on score open**.
 
 ## Installation
 

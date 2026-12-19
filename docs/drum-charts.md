@@ -40,7 +40,7 @@ You see the result right away, but MuseScore's undo history starts over: use `re
 
 For a chart where each groove is written once with a count: `make_part_score` to get a drums-only copy, `find_groove_sections` for the sections, then `collapse_to_repeat` on each section from the last one backwards, `number_bars_as_played` so the bar numbers still match the song, and finally `set_score_header`, `set_end_notes` and `set_song_structure` (with the outline from `song_structure`) for a tidy title, a printed summary of what changed and a structure page.
 
-`set_score_header` and `set_end_notes` also edit the file, because frames (the boxes above and after the music) are out of the plugin API's reach, so they reload the score the same way.
+`set_score_header` and `set_end_notes` also edit the file, because the plugin API can't change the part name or the frames after the music, so they reload the score the same way. For only the title, subtitle, composer or lyricist, `set_score_title` needs no reload.
 
 ## Drum Notation
 - `add_articulation(start_measure, end_measure, symbol, drums, pitches, ...)` - Add a half-open, open or closed hi-hat symbol (or an accent, marcato, staccato, tenuto) to the chords containing the chosen drums, e.g. `drums=["hi-hat"], symbol="half_open"`

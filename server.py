@@ -24,6 +24,7 @@ from src.tools import (
     setup_relocation_tools,
     setup_render_tools,
     setup_score_file_tools,
+    setup_score_title_tools,
     setup_sequence_tools,
     setup_staff_instruments_tools,
     setup_staff_text_tools,
@@ -56,7 +57,7 @@ def create_server(client: MuseScoreClient) -> FastMCP:
             "and save_score_copy/export_score for copies. Creating/opening a file does not change the selected target. "
             "A saved copy does not change the open document path or clear its unsaved state. "
             "For overlapping polyphonic parts within one staff, use get_voice_content before "
-            "create_voice, clear_voice, add_voice_note/add_voice_rest or exchange_voices. These tools use voices 1–4, "
+            "create_voice, clear_voice, clear_voice_range, write_voice_notes (whole bars in one call), add_voice_note/add_voice_rest, add_voice_tie or exchange_voices. These tools use voices 1–4, "
             "staff indices starting at 0, and measure numbers starting at 1. "
             "There are four fixed voice slots per staff; create activates an empty slot, clear removes its contents. "
             "Voice writes replace content in that voice at the explicit position and do not save. "
@@ -79,6 +80,7 @@ def create_server(client: MuseScoreClient) -> FastMCP:
     setup_arranging_tools(mcp, client)
     setup_ornament_tools(mcp, client)
     setup_score_file_tools(mcp, client)
+    setup_score_title_tools(mcp, client)
     setup_style_tools(mcp, client)
     setup_render_tools(mcp, client)
     setup_file_tools(mcp, client)
