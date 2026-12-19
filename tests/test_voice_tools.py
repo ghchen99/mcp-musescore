@@ -137,6 +137,30 @@ def invoke(name, arguments):
             },
         ),
         (
+            "add_voice_tie",
+            {"staff": 0, "voice": 2, "measure": 5},
+            "addVoiceTie",
+            {"staff": 0, "voice": 2, "measure": 5, "offsetTicks": 0},
+        ),
+        (
+            "add_voice_tie",
+            {
+                "staff": 1,
+                "voice": 1,
+                "measure": 15,
+                "offset_ticks": 960,
+                "pitches": [48, 55],
+            },
+            "addVoiceTie",
+            {
+                "staff": 1,
+                "voice": 1,
+                "measure": 15,
+                "offsetTicks": 960,
+                "pitches": [48, 55],
+            },
+        ),
+        (
             "exchange_voices",
             {"staff": 0, "voice_a": 1, "voice_b": 4},
             "exchangeVoices",
@@ -244,6 +268,26 @@ def test_invalid_note_cannot_reach_selected_document(updates):
             },
         ),
         ("add_voice_rest", {"staff": 0, "voice": 5, "measure": 1}),
+        ("add_voice_tie", {"staff": -1, "voice": 1, "measure": 1}),
+        ("add_voice_tie", {"staff": 0, "voice": 0, "measure": 1}),
+        ("add_voice_tie", {"staff": 0, "voice": 5, "measure": 1}),
+        ("add_voice_tie", {"staff": 0, "voice": 1, "measure": 0}),
+        (
+            "add_voice_tie",
+            {"staff": 0, "voice": 1, "measure": 1, "offset_ticks": -1},
+        ),
+        (
+            "add_voice_tie",
+            {"staff": 0, "voice": 1, "measure": 1, "pitches": []},
+        ),
+        (
+            "add_voice_tie",
+            {"staff": 0, "voice": 1, "measure": 1, "pitches": [60, 128]},
+        ),
+        (
+            "add_voice_tie",
+            {"staff": 0, "voice": 1, "measure": 1, "pitches": [True]},
+        ),
         ("add_voice_rest", {"staff": 0, "voice": 2, "measure": 0}),
         (
             "add_voice_rest",
@@ -302,6 +346,7 @@ def test_voice_tools_describe_indices_replacement_and_save_behavior():
         "clear_voice",
         "add_voice_note",
         "add_voice_rest",
+        "add_voice_tie",
         "exchange_voices",
     }
     assert voice_names <= tools.keys()
@@ -320,6 +365,10 @@ def test_voice_tools_describe_indices_replacement_and_save_behavior():
         assert "get_voice_content" in description
         assert "Does not save" in description
         assert "tuplets or tied notes" in description
+    tie = tools["add_voice_tie"]
+    assert "across a barline" in tie.description
+    assert "Does not save" in tie.description
+    assert tie.annotations.destructive_hint is False
     for name in {"create_voice", "clear_voice"}:
         description = tools[name].description
         assert "get_voice_content" in description

@@ -1053,6 +1053,154 @@ def test_add_tie_errors_leave_the_music_unchanged(tmp_path):
     assert not any(e["isTie"] for e in bar)
 
 
+def piano_score(tmp_path, upper, lower):
+    """A two-staff 4/4 score; each bar is a list of voice contents."""
+
+    def staff(number, bars):
+        out = ""
+        for i, voices in enumerate(bars):
+            time = "<TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>"
+            out += "<Measure>"
+            for v, content in enumerate(voices):
+                lead = time if i == 0 and v == 0 else ""
+                out += f"<voice>{lead}{content}</voice>"
+            out += "</Measure>"
+        return f'<Staff id="{number}">{out}</Staff>'
+
+    path = tmp_path / "piano.mscx"
+    path.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?><museScore version="4.70"><Score>'
+        '<Part id="1"><Staff id="1"/><Staff id="2"/><trackName>Piano</trackName></Part>'
+        f"{staff(1, upper)}{staff(2, lower)}</Score></museScore>"
+    )
+    return path
+
+
+def voice_tie(measure, offset=0, staff=0, voice=2, **params):
+    return {
+        "action": "addVoiceTie",
+        "params": {
+            "staff": staff,
+            "voice": voice,
+            "measure": measure,
+            "offsetTicks": offset,
+            **params,
+        },
+    }
+
+
+def voice_read(staff=0, voice=2):
+    return {
+        "action": "getVoiceContent",
+        "params": {"staff": staff, "voice": voice},
+    }
+
+
+def all_reads():
+    return [voice_read(s, v) for s in (0, 1) for v in (1, 2)]
+
+
+def piano_tie_source(tmp_path):
+    # Voice 1 repeats voice 2's E (64) at the barline: a tie must stay inside voice 2.
+    half, whole = "half", "whole"
+    return piano_score(
+        tmp_path,
+        [
+            [
+                xml_chord(half, 72) + xml_chord(half, 64, 76),
+                xml_chord(half, 60) + xml_chord(half, 60, 64, 67),
+            ],
+            [
+                xml_chord(whole, 64, 76),
+                xml_chord(half, 60, 64, 69) + xml_chord(half, 60),
+            ],
+            [xml_chord(whole, 72), xml_chord(whole, 62)],
+        ],
+        [
+            [xml_chord(whole, 48, 55)],
+            [xml_chord(whole, 48, 55)],
+            [xml_chord(whole, 48)],
+        ],
+    )
+
+
+def test_add_voice_tie_ties_inside_the_voice_across_the_barline(tmp_path):
+    results = run(
+        all_reads()
+        + [voice_tie(1, 960), voice_tie(1, 960)]
+        + [voice_tie(1, staff=1, voice=1, pitches=[55])]
+        + all_reads(),
+        piano_tie_source(tmp_path),
+    )
+    before = [r["result"] for r in results[:4]]
+    upper, again, lower = (r["result"] for r in results[4:7])
+    after = [r["result"] for r in results[7:]]
+    assert upper["tiedPitches"] == [60, 64]
+    assert upper["skippedPitches"] == [67]
+    assert (upper["nextMeasure"], upper["nextOffsetTicks"]) == (2, 0)
+    assert again["tiedPitches"] == [] and again["alreadyTied"] == [60, 64]
+    assert lower["tiedPitches"] == [55]
+
+    assert after[0] == before[0]  # voice 1 has no tie, though it has E too
+    bars = [m["elements"] for m in after[1]["measures"]]
+    assert ties(bars[0][1]) == {
+        60: (True, False),
+        64: (True, False),
+        67: (False, False),
+    }
+    assert ties(bars[1][0]) == {
+        60: (False, True),
+        64: (False, True),
+        69: (False, False),
+    }
+    left = [m["elements"] for m in after[2]["measures"]]
+    assert ties(left[0][0]) == {48: (False, False), 55: (True, False)}
+    assert ties(left[1][0]) == {48: (False, False), 55: (False, True)}
+
+    def music(read):
+        return [
+            (
+                e["name"],
+                e["startTick"],
+                e["durationTicks"],
+                [n["pitchMidi"] for n in e.get("notes", [])],
+            )
+            for m in read["measures"]
+            for e in m["elements"]
+        ]
+
+    assert [music(r) for r in after] == [music(r) for r in before]
+
+
+def test_add_voice_tie_is_one_undo_step(tmp_path):
+    results = run(
+        all_reads()
+        + [voice_tie(1, 960), {"action": "undo", "params": {}}]
+        + all_reads(),
+        piano_tie_source(tmp_path),
+    )
+    assert results[4]["result"]["tiedPitches"] == [60, 64]
+    assert results[6:] == results[:4]
+
+
+def test_add_voice_tie_errors_leave_the_score_unchanged(tmp_path):
+    errors = [
+        voice_tie(2, 960),  # C, then D: no common pitch
+        voice_tie(1, 960, pitches=[67]),  # G is not in the next chord
+        voice_tie(1, 480),  # inside a chord
+        voice_tie(3),  # the last chord of the score
+        voice_tie(1, voice=3),  # an empty voice
+        voice_tie(1, pitches=[]),
+        voice_tie(4),
+    ]
+    results = run(
+        all_reads() + errors + all_reads(), piano_tie_source(tmp_path)
+    )
+    for entry in results[4:11]:
+        assert entry["result"].get("error"), entry
+    assert results[11:] == results[:4]
+
+
 REST_BAR = (
     "<Rest><durationType>measure</durationType><duration>4/4</duration></Rest>"
 )

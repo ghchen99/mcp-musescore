@@ -248,6 +248,58 @@ def setup_voice_tools(mcp: FastMCP, client: CommandClient) -> None:
 
     @mcp.tool(
         description=(
+            "Tie the note or chord at an exact position in a polyphonic voice (1–4) of a staff (0-based) to "
+            "the same pitches in the directly following chord of the same staff and voice, also across a "
+            "barline. Both chords must already exist: this writes no notes and changes no durations. "
+            "Without pitches, ties every pitch that is in both chords. Returns tiedPitches, alreadyTied and "
+            "skippedPitches (not in both chords), plus the next chord's nextMeasure and nextOffsetTicks for a "
+            "tie chain; an error leaves the score unchanged. Write all notes first: the voice writing tools "
+            "reject tied notes. Use get_voice_content first. The position does not depend on the UI "
+            "selection, but the tied notes are selected afterwards. Does not save the file."
+        ),
+        tags={"voices", "notes"},
+        annotations={"destructiveHint": False},
+    )
+    async def add_voice_tie(
+        staff: Annotated[StrictInt, Field(description=STAFF)],
+        voice: Annotated[StrictInt, Field(description=VOICE)],
+        measure: Annotated[
+            StrictInt,
+            Field(description=MEASURE + "; the bar where the tie starts"),
+        ],
+        offset_ticks: Annotated[
+            StrictInt,
+            Field(
+                description="Offset of the first chord's onset from the measure start, >=0; 480 ticks per quarter note"
+            ),
+        ] = 0,
+        pitches: Annotated[
+            Optional[list[StrictInt]],
+            Field(
+                description="MIDI pitches to tie, 0 to 127; omit to tie every pitch that is in both chords"
+            ),
+        ] = None,
+    ):
+        _integer("staff", staff, 0)
+        _integer("voice", voice, 1, 4)
+        _integer("measure", measure, 1)
+        _integer("offset_ticks", offset_ticks, 0)
+        params = {
+            "staff": staff,
+            "voice": voice,
+            "measure": measure,
+            "offsetTicks": offset_ticks,
+        }
+        if pitches is not None:
+            if not pitches:
+                raise ValueError("pitches must not be empty; omit it instead")
+            for pitch in pitches:
+                _integer("pitches", pitch, 0, 127)
+            params["pitches"] = pitches
+        return await client.send_command("addVoiceTie", params)
+
+    @mcp.tool(
+        description=(
             "Exchange two different polyphonic voices (1–4) within a staff (0-based) over an inclusive "
             "measure range. Use get_voice_content first. Positions do not depend on UI selection; "
             "omitting last_measure includes the rest of the score. Does not save the file."

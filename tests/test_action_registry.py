@@ -32,6 +32,7 @@ MOCK_GAPS = {
     "getVoiceContent",
     "addVoiceNote",
     "addVoiceRest",
+    "addVoiceTie",
     "exchangeVoices",
     "createVoice",
     "clearVoice",

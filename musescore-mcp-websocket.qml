@@ -381,6 +381,7 @@ MuseScore {
             case "getVoiceContent":         return getVoiceContent(command.params);
             case "addVoiceNote":            return writeVoiceElement(command.params, false);
             case "addVoiceRest":            return writeVoiceElement(command.params, true);
+            case "addVoiceTie":             return addVoiceTie(command.params);
             case "exchangeVoices":          return exchangeVoices(command.params);
             case "createVoice":             return changeVoiceContents(command.params, false);
             case "clearVoice":              return changeVoiceContents(command.params, true);
@@ -1313,7 +1314,8 @@ MuseScore {
     // a new tied note and overwrites the music after it. So only notes whose pitch is in both chords are
     // selected. Returns { error } when nothing can be tied, else the tied, already tied and skipped pitches.
     // Throws when MuseScore did not make a tie, which rolls the whole action back.
-    function tieMatchingNotes(first, second, firstTick, staffIdx, requested) {
+    // `voice` (1-based) is for the explicit voice tools; without it the legacy cursor (voice 1) is used.
+    function tieMatchingNotes(first, second, firstTick, staffIdx, requested, voice) {
         var firstPitches = chordPitches(first);
         var secondPitches = chordPitches(second);
         var candidates = requested || firstPitches;
@@ -1349,7 +1351,8 @@ MuseScore {
         }
 
         // Check the result on a fresh cursor
-        var check = createCursor({ startTick: firstTick, startStaff: staffIdx });
+        var check = voice === undefined ? createCursor({ startTick: firstTick, startStaff: staffIdx })
+                                        : explicitVoiceCursor(staffIdx, voice, firstTick);
         var tied = [];
         for (var n = 0; n < toTie.length; n++) {
             var tiedNote = noteWithPitch(check.element, toTie[n].pitch);
@@ -4789,6 +4792,99 @@ MuseScore {
             return {success: true, staff: plan.range.staff, voice: plan.voice, measure: params.measure,
                     startTick: plan.tick, durationTicks: plan.duration, element: written,
                     message: isRest ? "Rest written to explicit voice" : "Note written to explicit voice"};
+        });
+    }
+
+    // The first chord or rest of a voice at or after fromTick, across barlines, or null.
+    function nextVoiceElement(range, voice, fromTick) {
+        var track = range.staff * 4 + voice - 1;
+        for (var i = 0; i < range.measures.length; i++) {
+            var measure = range.measures[i];
+            if (measure.endTick <= fromTick) continue;
+            for (var segment = measure.nativeMeasure.firstSegment; segment && segment.tick < measure.endTick; segment = segment.next) {
+                if (segment.tick < fromTick) continue;
+                var element = segment.elementAt(track);
+                if (element && processElement(element)) {
+                    return {element: element, tick: segment.tick, measure: measure.measure, measureStart: measure.startTick};
+                }
+            }
+        }
+        return null;
+    }
+
+    // One voice without its tie flags: a tie must not change any pitch, onset or duration.
+    function voiceMusicWithoutTies(range, voice) {
+        var music = [];
+        for (var i = 0; i < range.measures.length; i++) music.push(voiceElements(range.measures[i], range.staff, voice));
+        return JSON.stringify(music, function(key, value) {
+            return key === "isTie" || key === "tieForward" || key === "tieBack" ? undefined : value;
+        });
+    }
+
+    function voiceTiePlan(params) {
+        params = params || {};
+        var range = voiceMeasureRange({staff: params.staff, firstMeasure: params.measure, lastMeasure: params.measure});
+        voiceInteger(params.measure, 1, curScore.nmeasures, "measure");
+        var voice = voiceInteger(params.voice, 1, 4, "voice");
+        var start = range.measures[0];
+        var tick = start.startTick + voiceInteger(params.offsetTicks === undefined ? 0 : params.offsetTicks, 0,
+                                                  start.endTick - start.startTick - 1, "offsetTicks");
+        var requested = null;
+        if (params.pitches !== undefined && params.pitches !== null) {
+            if (!Array.isArray(params.pitches) || !params.pitches.length) throw new Error("pitches must be a nonempty array; omit it to tie every common pitch");
+            requested = params.pitches;
+            for (var p = 0; p < requested.length; p++) voiceInteger(requested[p], 0, 127, "pitches");
+        }
+        // The chord can end at the barline, and the tie command could write into the bar after the second chord.
+        range = voiceMeasureRange({staff: params.staff, firstMeasure: params.measure,
+                                   lastMeasure: Math.min(params.measure + 2, curScore.nmeasures)});
+        var first = nextVoiceElement(range, voice, tick);
+        if (!first || first.tick !== tick || first.element.name !== "Chord") {
+            throw new Error("No note or chord of voice " + voice + " starts at this position");
+        }
+        var end = tick + first.element.actualDuration.ticks;
+        var second = nextVoiceElement(range, voice, tick + 1);
+        // One tick of tolerance: tuplet durations can round.
+        if (!second || second.tick > end + 1) throw new Error("No note or chord of voice " + voice + " directly follows this one");
+        if (second.element.name !== "Chord") throw new Error("The next element of voice " + voice + " is a rest: a tie needs a note of the same pitch");
+
+        // A note already tied to something else (or from another voice) cannot get this tie too.
+        var candidates = requested || chordPitches(first.element);
+        for (var c = 0; c < candidates.length; c++) {
+            var from = noteWithPitch(first.element, candidates[c]);
+            var to = noteWithPitch(second.element, candidates[c]);
+            if (from && to && !!from.tieForward !== !!to.tieBack) {
+                throw new Error("Pitch " + candidates[c] + " is already tied to a different note");
+            }
+        }
+        return {range: range, voice: voice, first: first, second: second, requested: requested};
+    }
+
+    // Tie the chord at an explicit staff/voice/measure/offset to the same pitches in the next chord of that voice.
+    function addVoiceTie(params) {
+        var plan;
+        try { plan = voiceTiePlan(params); }
+        catch (e) { return {error: e.toString()}; }
+        var staff = plan.range.staff, voice = plan.voice;
+        var untouched = voiceSnapshot(plan.range, [voice]);
+        var music = voiceMusicWithoutTies(plan.range, voice);
+        return executeWithUndo(function() {
+            var result = tieMatchingNotes(plan.first.element, plan.second.element, plan.first.tick, staff, plan.requested, voice);
+            if (result.error) return {error: result.error.replace("at the cursor", "at this position")};
+            if (result.tied.length) {
+                var target = explicitVoiceCursor(staff, voice, plan.second.tick).element;
+                for (var i = 0; i < result.tied.length; i++) {
+                    var note = target ? noteWithPitch(target, result.tied[i]) : null;
+                    if (!note || !note.tieBack) throw new Error("MuseScore did not tie pitch " + result.tied[i] + " to the next chord of this voice; edit rolled back");
+                }
+                if (voiceMusicWithoutTies(plan.range, voice) !== music) throw new Error("MuseScore changed notes or durations; edit rolled back");
+                if (voiceSnapshot(plan.range, [voice]) !== untouched) throw new Error("MuseScore changed another voice or staff; edit rolled back");
+                selectionState = {startStaff: staff, endStaff: staff + 1, startTick: plan.first.tick, elements: []};
+            }
+            return {success: true, staff: staff, voice: voice, measure: params.measure, startTick: plan.first.tick,
+                    nextMeasure: plan.second.measure, nextOffsetTicks: plan.second.tick - plan.second.measureStart,
+                    nextTick: plan.second.tick, tiedPitches: result.tied, alreadyTied: result.alreadyTied,
+                    skippedPitches: result.skipped, message: tieMessage(result)};
         });
     }
 
