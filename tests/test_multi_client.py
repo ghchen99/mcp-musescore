@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from fastmcp import Client
 from test_broker import assert_no_message, plugin, receive, reply, run, send
 
 from src.bridge.broker import serve
@@ -387,3 +388,50 @@ def test_skill_probe_pings_each_registered_document(monkeypatch):
                 await probe_task
 
     run(check())
+
+
+@pytest.mark.parametrize("connected", [True, False])
+def test_connect_reports_the_attached_scores(connected):
+    import server
+
+    class Attached(MultiMuseScoreClient):
+        async def connect(self):
+            return True
+
+        async def list_instances(self):
+            found = {
+                "instance_id": "one",
+                "scoreId": "s",
+                "name": "piece",
+                "title": "Old",
+                "numMeasures": 8,
+            }
+            return {
+                "instances": [found] if connected else [],
+                "selected_instance_id": None,
+            }
+
+        async def send_command(self, action, params=None, *, instance_id=None):
+            assert (action, instance_id) == ("getFileInfo", "one")
+            info = {"title": "New", "path": "/x/piece.mscz", "modified": True}
+            return {"status": "success", "result": info}
+
+    async def call():
+        async with Client(server.create_server(Attached())) as client:
+            return (await client.call_tool("connect_to_musescore", {})).data
+
+    report = asyncio.run(call())
+    assert report["success"] and report["selected_instance_id"] is None
+    if not connected:
+        assert report["scores"] == [] and "autoConnect" in report["message"]
+        return
+    assert report["scores"] == [
+        {
+            "instance_id": "one",
+            "name": "piece",
+            "title": "New",
+            "numMeasures": 8,
+            "path": "/x/piece.mscz",
+            "modified": True,
+        }
+    ]

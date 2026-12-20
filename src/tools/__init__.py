@@ -12,6 +12,7 @@ from .pedal_tools import setup_pedal_tools
 from .relocation_tools import setup_relocation_tools
 from .render import setup_render_tools
 from .score_file import setup_score_file_tools
+from .score_title import setup_score_title_tools
 from .sequences import setup_sequence_tools
 from .staff_instruments import setup_staff_instruments_tools
 from .staff_text_tools import setup_staff_text_tools
@@ -35,6 +36,7 @@ __all__ = [
     "setup_arranging_tools",
     "setup_ornament_tools",
     "setup_score_file_tools",
+    "setup_score_title_tools",
     "setup_style_tools",
     "setup_render_tools",
     "setup_file_tools",

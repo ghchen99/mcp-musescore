@@ -158,7 +158,7 @@ assert.equal(opens, initialOpens + 1);
 dock.close();
 assert(context.bridgeRunning, 'hiding the dock leaves the bridge running');
 const secondInvocation = vm.createContext({
-    console, ui: context.ui, Qt: context.Qt, curScore: context.curScore,
+    console, ui: context.ui, Qt: context.Qt, curScore: context.curScore, BridgeState: state,
     cmd: context.cmd, pluginPanelObjectName: panelName, pluginDockPanel: null
 });
 secondInvocation.root = secondInvocation;
@@ -186,4 +186,13 @@ assert.throws(() => context.showPluginDock(page), /dispatch failed/);
 assert.equal(palettes.objectName, 'Palettes');
 assert.equal(palettes.isOpen(), false);
 assert.equal(dock.objectName, panelName);
+assert.equal(state.autoConnect, false, 'connecting without a click is opt-in');
+state.autoConnect = true;
+const beforeAuto = opens;
+context.startBridgeIfConfigured();
+assert.equal(opens, beforeAuto + 1);
+context.startBridgeIfConfigured();
+assert.equal(opens, beforeAuto + 1, 'a running connection is kept');
+context.shutdown();
+state.autoConnect = false;
 console.log(`Parsed ${qml.match(/^    function /gm).length} QML functions. Passed dock bridge identity, routing, timeout, shutdown, and no-replay checks.`);

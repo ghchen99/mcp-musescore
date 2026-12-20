@@ -2,6 +2,9 @@
 
 // Shared by every invocation of this plugin in one MuseScore QML engine.
 // The broker uses an instance ID, not the (possibly duplicated) score title.
+// Set to true to connect when the plugin loads, without a click on 启动桥接. Off by default: while connected,
+// every local program that can reach the broker can edit the open score. Restart MuseScore after a change.
+var autoConnect = false;
 var activeBridge = null;
 var instanceId = makeId("musescore");
 var currentScore = null;

@@ -394,6 +394,11 @@ MuseScore {
             case "getVoiceContent":         return getVoiceContent(command.params);
             case "addVoiceNote":            return writeVoiceElement(command.params, false);
             case "addVoiceRest":            return writeVoiceElement(command.params, true);
+            case "addVoiceTie":             return addVoiceTie(command.params);
+            case "removeVoiceTie":          return removeVoiceTie(command.params);
+            case "writeVoiceNotes":         return writeVoiceNotes(command.params);
+            case "clearVoiceRange":         return clearVoiceRange(command.params);
+            case "setScoreTitle":           return setScoreTitle(command.params);
             case "exchangeVoices":          return exchangeVoices(command.params);
             case "createVoice":             return changeVoiceContents(command.params, false);
             case "clearVoice":              return changeVoiceContents(command.params, true);
@@ -1326,7 +1331,8 @@ MuseScore {
     // a new tied note and overwrites the music after it. So only notes whose pitch is in both chords are
     // selected. Returns { error } when nothing can be tied, else the tied, already tied and skipped pitches.
     // Throws when MuseScore did not make a tie, which rolls the whole action back.
-    function tieMatchingNotes(first, second, firstTick, staffIdx, requested) {
+    // `voice` (1-based) is for the explicit voice tools; without it the legacy cursor (voice 1) is used.
+    function tieMatchingNotes(first, second, firstTick, staffIdx, requested, voice) {
         var firstPitches = chordPitches(first);
         var secondPitches = chordPitches(second);
         var candidates = requested || firstPitches;
@@ -1362,7 +1368,8 @@ MuseScore {
         }
 
         // Check the result on a fresh cursor
-        var check = createCursor({ startTick: firstTick, startStaff: staffIdx });
+        var check = voice === undefined ? createCursor({ startTick: firstTick, startStaff: staffIdx })
+                                        : explicitVoiceCursor(staffIdx, voice, firstTick);
         var tied = [];
         for (var n = 0; n < toTie.length; n++) {
             var tiedNote = noteWithPitch(check.element, toTie[n].pitch);
@@ -4733,6 +4740,7 @@ MuseScore {
         var duration = voiceDurationTicks(params.duration);
         if (tick + duration > measure.endTick) throw new Error("Duration crosses the measure boundary; split the entry into separate measures");
         if (!isRest) voiceInteger(params.pitch, 0, 127, "pitch");
+        if (params.tpc !== undefined) voiceInteger(params.tpc, -1, 33, "tpc");
         if (params.addToChord !== undefined && typeof params.addToChord !== "boolean") throw new Error("addToChord must be boolean");
         var elements = voiceElements(measure, range.staff, voice);
         var anchor = measure.startTick;
@@ -4744,6 +4752,7 @@ MuseScore {
             if (element.startTick <= tick && end > tick) anchor = element.startTick;
             else if (end <= tick) anchor = Math.max(anchor, end);
             if (element.startTick < tick + duration && end > tick) {
+                if (element.name === "MeasureRepeat") throw new Error("This measure has a measure-repeat sign; remove the sign first");
                 if (element.isTuplet || element.isTie) throw new Error("Editing tied notes or tuplets is not supported by this voice tool");
                 if (element.name === "Chord" && element.startTick < tick) throw new Error("Position is inside an existing note; choose its onset or replace it first");
             }
@@ -4761,26 +4770,316 @@ MuseScore {
         return {range: range, measure: measure, voice: voice, tick: tick, duration: duration, anchor: anchor, atTarget: atTarget};
     }
 
+    // A cursor of the voice exactly at `tick`. Rests from `anchor` (the start of the rest or gap around it) up to
+    // there establish a real onset, even when another voice sustains one long note.
+    function voiceCursorAtOnset(staff, voice, anchor, tick) {
+        var cursor = explicitVoiceCursor(staff, voice, anchor);
+        if (!cursor.segment || cursor.tick !== anchor) throw new Error("Cannot locate the beginning of the target voice's rest or gap");
+        var fillTick = anchor;
+        while (fillTick < tick) {
+            var gap = tick - fillTick;
+            var step = division * 4;
+            while (step > gap) step /= 2;
+            cursor.setDuration(step, division * 4);
+            cursor.addRest();
+            fillTick += step;
+            cursor = explicitVoiceCursor(staff, voice, fillTick);
+            if (!cursor.segment || cursor.tick !== fillTick) throw new Error("Could not create the requested onset");
+        }
+        return cursor;
+    }
+
+    // Whether one note can show this length: a power-of-two value with at most four dots.
+    function notatableTicks(ticks) {
+        var units = ticks / (division / 32);
+        if (units < 1 || Math.floor(units) !== units) return false;
+        while (units % 2 === 0) units /= 2;
+        return units <= 31 && ((units + 1) & units) === 0;
+    }
+
+    // Note values that add up to `ticks`, longest first, or shortest first when that starts better in the beat.
+    function notatablePieces(offset, ticks) {
+        if (notatableTicks(ticks)) return [ticks];
+        var pieces = [];
+        var left = ticks;
+        while (left > 0) {
+            var value = division * 16;
+            while (value > left) value /= 2;
+            if (value < division / 32) throw new Error("Duration cannot be written as note values");
+            pieces.push(value);
+            left -= value;
+        }
+        return offset % pieces[0] === 0 ? pieces : pieces.reverse();
+    }
+
+    // Spell a note by its tonal pitch class in concert pitch; a transposing staff keeps its own distance.
+    function spellNote(note, tpc) {
+        var transposition = note.tpc2 - note.tpc1;
+        if (tpc + transposition < -1 || tpc + transposition > 33) throw new Error("This staff's transposition has no written form of that spelling; edit rolled back");
+        note.tpc1 = tpc;
+        note.tpc2 = tpc + transposition;
+        if (note.tpc1 !== tpc || note.tpc2 !== tpc + transposition) throw new Error("MuseScore did not accept the note spelling; edit rolled back");
+    }
+
+    // Turn the chords that start in [from, to) into rests: all of them, or only those lasting beyond `to`.
+    // MuseScore would otherwise strike such a chord again after the new note.
+    function removeVoiceChords(measure, staff, voice, from, to, onlyLonger) {
+        var removed = 0;
+        var elements = voiceElements(measure, staff, voice);
+        for (var i = 0; i < elements.length; i++) {
+            var event = elements[i];
+            if (event.name !== "Chord" || event.startTick < from || event.startTick >= to) continue;
+            if (onlyLonger && event.startTick + event.durationTicks <= to) continue;
+            removeElement(explicitVoiceCursor(staff, voice, event.startTick).element);
+            removed++;
+        }
+        return removed;
+    }
+
+    function chordsOutside(range, voice, spans) {
+        var music = [];
+        for (var i = 0; i < range.measures.length; i++) {
+            var elements = voiceElements(range.measures[i], range.staff, voice);
+            for (var j = 0; j < elements.length; j++) {
+                var tick = elements[j].startTick;
+                var inside = spans.some(function(span) { return tick >= span.tick && tick < span.end; });
+                if (elements[j].name === "Chord" && !inside) music.push(elements[j]);
+            }
+        }
+        return JSON.stringify(music, withoutTies);
+    }
+
+    function voiceNotesPlan(params) {
+        params = params || {};
+        if (!Array.isArray(params.events) || !params.events.length) throw new Error("events must be a nonempty array");
+        if (params.events.length > 500) throw new Error("At most 500 events in one call");
+        var voice = voiceInteger(params.voice, 1, 4, "voice");
+        var first = 1e9, last = 0;
+        for (var i = 0; i < params.events.length; i++) {
+            var number = voiceInteger(params.events[i].measure, 1, curScore.nmeasures, "events[" + i + "].measure");
+            first = Math.min(first, number);
+            last = Math.max(last, number);
+        }
+        // One more bar: the last event may be tied into it.
+        var range = voiceMeasureRange({staff: params.staff, firstMeasure: first, lastMeasure: Math.min(last + 1, curScore.nmeasures)});
+        var events = params.events.map(function(source, index) {
+            var label = "events[" + index + "]";
+            try {
+                var measure = range.measures[source.measure - first];
+                var tick = measure.startTick + voiceInteger(source.offsetTicks === undefined ? 0 : source.offsetTicks, 0,
+                                                            measure.endTick - measure.startTick - 1, "offsetTicks");
+                var duration = voiceDurationTicks(source.duration);
+                if (tick + duration > measure.endTick) throw new Error("duration crosses the measure boundary; write two events and set tie on the first");
+                if (!Array.isArray(source.notes)) throw new Error("notes must be an array; an empty one is a rest");
+                var pitches = [];
+                source.notes.forEach(function(note) {
+                    voiceInteger(note.pitch, 0, 127, "pitch");
+                    if (note.tpc !== undefined) voiceInteger(note.tpc, -1, 33, "tpc");
+                    if (pitches.indexOf(note.pitch) >= 0) throw new Error("pitch " + note.pitch + " is given twice");
+                    pitches.push(note.pitch);
+                });
+                if (source.tie !== undefined && typeof source.tie !== "boolean") throw new Error("tie must be boolean");
+                if (source.tie && !pitches.length) throw new Error("a rest cannot be tied");
+                return {index: index, measure: measure, tick: tick, end: tick + duration, notes: source.notes, tie: source.tie === true,
+                        pieces: notatablePieces(tick - measure.startTick, duration)};
+            } catch (e) { throw new Error(label + ": " + (e.message || e)); }
+        });
+        events.sort(function(a, b) { return a.tick - b.tick; });
+        for (var n = 1; n < events.length; n++) {
+            if (events[n].tick < events[n - 1].end) throw new Error("events[" + events[n].index + "] overlaps events[" + events[n - 1].index + "]");
+        }
+        events.forEach(function(event) {
+            voiceElements(event.measure, range.staff, voice).forEach(function(old) {
+                if (old.startTick >= event.end || old.startTick + old.durationTicks <= event.tick) return;
+                if (old.name === "MeasureRepeat") throw new Error("events[" + event.index + "]: the measure has a measure-repeat sign; remove the sign first");
+                if (old.isTuplet || old.isTie) throw new Error("events[" + event.index + "]: replacing tied notes or tuplets is not supported");
+                if (old.name === "Chord" && old.startTick < event.tick &&
+                    !events.some(function(other) { return old.startTick >= other.tick && old.startTick < other.end; })) {
+                    throw new Error("events[" + event.index + "]: position is inside an existing note; shorten it with clearVoiceRange first");
+                }
+            });
+        });
+        return {range: range, voice: voice, events: events};
+    }
+
+    // Write many notes, chords and rests of one voice as one undo step.
+    function writeVoiceNotes(params) {
+        var plan;
+        try { plan = voiceNotesPlan(params); }
+        catch (e) { return {error: e.toString()}; }
+        var staff = plan.range.staff, voice = plan.voice;
+        var untouched = voiceSnapshot(plan.range, [voice]);
+        var outside = chordsOutside(plan.range, voice, plan.events);
+        return executeWithUndo(function() {
+            var splits = [], ties = [], partialTies = [], chords = 0, rests = 0;
+            plan.events.forEach(function(event) { removeVoiceChords(event.measure, staff, voice, event.tick, event.end, false); });
+            plan.events.forEach(function(event) {
+                var tick = event.tick;
+                event.pieces.forEach(function(ticks, index) {
+                    var anchor = event.measure.startTick;
+                    voiceElements(event.measure, staff, voice).forEach(function(old) {
+                        if (old.startTick <= tick && old.startTick + old.durationTicks > tick) anchor = old.startTick;
+                        else if (old.startTick + old.durationTicks <= tick) anchor = Math.max(anchor, old.startTick + old.durationTicks);
+                    });
+                    if ((tick - anchor) % (division / 32) !== 0) throw new Error("events[" + event.index + "]: the onset must be on a 1/128-note grid");
+                    var cursor = voiceCursorAtOnset(staff, voice, anchor, tick);
+                    cursor.setDuration(ticks, division * 4);
+                    if (!event.notes.length) cursor.addRest();
+                    else {
+                        cursor.addNote(event.notes[0].pitch, false);
+                        for (var n = 1; n < event.notes.length; n++) {
+                            var note = newElement(Element.NOTE);
+                            note.pitch = event.notes[n].pitch;
+                            explicitVoiceCursor(staff, voice, tick).add(note);
+                        }
+                        var chord = explicitVoiceCursor(staff, voice, tick).element;
+                        event.notes.forEach(function(wanted) {
+                            var written = chord && chord.name === "Chord" ? noteWithPitch(chord, wanted.pitch) : null;
+                            if (!written) throw new Error("events[" + event.index + "]: MuseScore did not write pitch " + wanted.pitch + "; edit rolled back");
+                            if (wanted.tpc !== undefined) spellNote(written, wanted.tpc);
+                        });
+                        if (index < event.pieces.length - 1 || event.tie) ties.push({tick: tick, event: event, inner: index < event.pieces.length - 1});
+                    }
+                    tick += ticks;
+                });
+                if (event.notes.length) chords++; else rests++;
+                if (event.pieces.length > 1) splits.push({index: event.index, pieces: event.pieces});
+            });
+            // Only now: MuseScore treats tied chords as one, so both must be complete.
+            ties.forEach(function(tie) {
+                var first = explicitVoiceCursor(staff, voice, tie.tick).element;
+                var second = nextVoiceElement(plan.range, voice, tie.tick + 1);
+                if (!second || second.element.name !== "Chord" || second.tick > tie.tick + first.actualDuration.ticks + 1) {
+                    throw new Error("events[" + tie.event.index + "]: no chord directly follows to tie to; edit rolled back");
+                }
+                var result = tieMatchingNotes(first, second.element, tie.tick, staff, null, voice);
+                if (result.error) throw new Error("events[" + tie.event.index + "]: " + result.error.replace("at the cursor", "of this event") + "; edit rolled back");
+                if (tie.inner && result.skipped.length) throw new Error("events[" + tie.event.index + "]: MuseScore did not tie every note; edit rolled back");
+                if (!tie.inner && result.skipped.length) partialTies.push({index: tie.event.index, tiedPitches: result.tied, skippedPitches: result.skipped});
+            });
+            plan.events.forEach(function(event) {
+                var written = voiceElements(event.measure, staff, voice).filter(function(element) {
+                    return element.startTick >= event.tick && element.startTick < event.end;
+                });
+                var covered = event.tick;
+                var wanted = event.notes.map(function(note) { return note.pitch; }).sort().join();
+                written.forEach(function(element, index) {
+                    var pitches = (element.notes || []).map(function(note) { return note.pitchMidi; }).sort().join();
+                    if (element.startTick !== covered || pitches !== wanted || (event.notes.length && element.durationTicks !== event.pieces[index])) covered = -1;
+                    else covered += element.durationTicks;
+                });
+                if (covered !== event.end) throw new Error("events[" + event.index + "]: MuseScore did not write the requested music; edit rolled back");
+            });
+            if (chordsOutside(plan.range, voice, plan.events) !== outside) throw new Error("MuseScore changed other notes of this voice; edit rolled back");
+            if (voiceSnapshot(plan.range, [voice]) !== untouched) throw new Error("MuseScore changed another voice or staff; edit rolled back");
+            if (ties.length) selectionState = {startStaff: staff, endStaff: staff + 1, startTick: plan.events[0].tick, elements: []};
+            return {success: true, staff: staff, voice: voice, chordsWritten: chords, restsWritten: rests, splitEvents: splits, partialTies: partialTies,
+                    message: "Wrote " + chords + " notes or chords and " + rests + " rests"};
+        });
+    }
+
+    // Make part of a bar silent in one voice. Chords that start in it go entirely; a chord held into it is shortened.
+    function clearVoiceRange(params) {
+        var range, voice, measure, tick, end, held = null;
+        try {
+            params = params || {};
+            voiceInteger(params.measure, 1, curScore ? curScore.nmeasures : 1, "measure");
+            range = voiceMeasureRange({staff: params.staff, firstMeasure: params.measure, lastMeasure: params.measure});
+            voice = voiceInteger(params.voice, 1, 4, "voice");
+            measure = range.measures[0];
+            tick = measure.startTick + voiceInteger(params.offsetTicks === undefined ? 0 : params.offsetTicks, 0, measure.endTick - measure.startTick - 1, "offsetTicks");
+            end = tick + voiceDurationTicks(params.duration);
+            if (end > measure.endTick) throw new Error("Duration crosses the measure boundary; clear each measure separately");
+            voiceElements(measure, range.staff, voice).forEach(function(old) {
+                if (old.startTick >= end || old.startTick + old.durationTicks <= tick) return;
+                if (old.name === "MeasureRepeat") throw new Error("This measure has a measure-repeat sign; remove the sign first");
+                if (old.isTuplet || old.isTie) throw new Error("Clearing tied notes or tuplets is not supported; remove the tie first");
+                if (old.name === "Chord" && old.startTick < tick) {
+                    if (old.startTick + old.durationTicks > end) throw new Error("The range is in the middle of a longer note; clear to the end of that note");
+                    if (!notatableTicks(tick - old.startTick)) throw new Error("The note before the range would get a length that no single note can show");
+                    held = old;
+                }
+            });
+        } catch (e) { return {error: e.toString()}; }
+        var untouched = voiceSnapshot(range, [voice]);
+        return executeWithUndo(function() {
+            if (held) explicitVoiceCursor(range.staff, voice, held.startTick).element.duration = fraction(tick - held.startTick, division * 4);
+            var removed = removeVoiceChords(measure, range.staff, voice, tick, end, false);
+            voiceElements(measure, range.staff, voice).forEach(function(left) {
+                if (left.name === "Chord" && left.startTick < end && left.startTick + left.durationTicks > tick) throw new Error("MuseScore did not clear the range; edit rolled back");
+                if (held && left.startTick === held.startTick && left.durationTicks !== tick - held.startTick) throw new Error("MuseScore did not shorten the note correctly; edit rolled back");
+            });
+            if (voiceSnapshot(range, [voice]) !== untouched) throw new Error("MuseScore changed another voice or staff; edit rolled back");
+            return {success: true, staff: range.staff, voice: voice, measure: params.measure, startTick: tick, endTick: end,
+                    removedChords: removed, shortenedChords: held ? 1 : 0, message: "Range cleared to rests"};
+        });
+    }
+
+    // Change title, subtitle, composer and lyricist in the open score, without a reload. "" removes one.
+    function setScoreTitle(params) {
+        if (!curScore) return {error: "No score open"};
+        params = params || {};
+        var fields = {title: ["title", Tid.TITLE, "workTitle"], subtitle: ["subtitle", Tid.SUBTITLE, "subtitle"],
+                      composer: ["composer", Tid.COMPOSER, "composer"], lyricist: ["poet", Tid.POET, "lyricist"]};
+        var names = Object.keys(fields).filter(function(name) { return params[name] !== undefined; });
+        if (!names.length) return {error: "Give at least one of title, subtitle, composer, lyricist"};
+        for (var i = 0; i < names.length; i++) {
+            if (typeof params[names[i]] !== "string") return {error: names[i] + " must be a string"};
+        }
+        function find(style) {
+            for (var box = curScore.firstMeasure.prev; box; box = box.prev) {
+                var elements = box.name === "VBox" ? box.elements || [] : [];
+                for (var e = 0; e < elements.length; e++) if (elements[e].name === "Text" && elements[e].subStyle === style) return elements[e];
+            }
+            return null;
+        }
+        // Text.text is markup; the fields are plain text.
+        function plain(markup) {
+            return markup.replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+        }
+        // Meta tags are not part of MuseScore's undo.
+        var oldTags = {};
+        names.forEach(function(name) { oldTags[name] = curScore.metaTag(fields[name][2]); });
+        var result = executeWithUndo(function() {
+            var previous = {};
+            names.forEach(function(name) {
+                var field = fields[name];
+                var text = find(field[1]);
+                previous[name] = text ? plain(text.text) : "";
+                var markup = params[name].replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+                if (!markup) { if (text) removeElement(text); }
+                else if (text) text.text = markup;
+                else curScore.addText(field[0], markup);
+                var now = find(field[1]);
+                if (markup ? !now || !now.text : now) throw new Error("MuseScore did not change the " + name + "; edit rolled back");
+                curScore.setMetaTag(field[2], params[name]);
+            });
+            return {success: true, changed: names, previous: previous, message: "Changed " + names.join(", ")};
+        });
+        if (result.error) names.forEach(function(name) { curScore.setMetaTag(fields[name][2], oldTags[name]); });
+        return result;
+    }
+
     function writeVoiceElement(params, isRest) {
         var plan;
-        try { plan = voiceInsertionPlan(params, isRest); }
-        catch (e) { return {error: e.toString()}; }
+        try {
+            plan = voiceInsertionPlan(params, isRest);
+            if (!notatableTicks(plan.duration)) {
+                if (params.addToChord === true) throw new Error("addToChord needs a duration that one note can show");
+                // No single note shows this length (5/8, say): write tied notes instead.
+                var split = writeVoiceNotes({staff: params.staff, voice: params.voice, events: [{
+                    measure: params.measure, offsetTicks: params.offsetTicks, duration: params.duration,
+                    notes: isRest ? [] : [{pitch: params.pitch, tpc: params.tpc}]}]});
+                if (split.error) return split;
+                return {success: true, staff: plan.range.staff, voice: plan.voice, measure: params.measure,
+                        startTick: plan.tick, durationTicks: plan.duration, splitInto: split.splitEvents[0].pieces,
+                        message: isRest ? "Rest written as several rests" : "Note written as tied notes"};
+            }
+        } catch (e) { return {error: e.toString()}; }
         var untouched = voiceSnapshot(plan.range, [plan.voice]);
         return executeWithUndo(function() {
-            var cursor = explicitVoiceCursor(plan.range.staff, plan.voice, plan.anchor);
-            if (!cursor.segment || cursor.tick !== plan.anchor) throw new Error("Cannot locate the beginning of the target voice's rest or gap");
-            // Establish a real onset even when another voice sustains one long note.
-            var fillTick = plan.anchor;
-            while (fillTick < plan.tick) {
-                var gap = plan.tick - fillTick;
-                var step = division * 4;
-                while (step > gap) step /= 2;
-                cursor.setDuration(step, division * 4);
-                cursor.addRest();
-                fillTick += step;
-                cursor = explicitVoiceCursor(plan.range.staff, plan.voice, fillTick);
-                if (!cursor.segment || cursor.tick !== fillTick) throw new Error("Could not create the requested onset");
-            }
+            if (params.addToChord !== true) removeVoiceChords(plan.measure, plan.range.staff, plan.voice, plan.tick, plan.tick + plan.duration, true);
+            var cursor = voiceCursorAtOnset(plan.range.staff, plan.voice, plan.anchor, plan.tick);
             cursor.setDuration(params.duration.numerator, params.duration.denominator);
             if (isRest) cursor.addRest();
             else if (params.addToChord === true) {
@@ -4789,6 +5088,9 @@ MuseScore {
                 cursor.add(note);
             } else cursor.addNote(params.pitch, false);
             var check = explicitVoiceCursor(plan.range.staff, plan.voice, plan.tick);
+            if (!isRest && params.tpc !== undefined && check.element && check.element.name === "Chord") {
+                spellNote(noteWithPitch(check.element, params.pitch), params.tpc);
+            }
             var written = processElement(check.element);
             if (!written || written.name !== (isRest ? "Rest" : "Chord") || written.durationTicks !== plan.duration) {
                 throw new Error("MuseScore did not write the requested voice/duration; edit rolled back");
@@ -4802,6 +5104,136 @@ MuseScore {
             return {success: true, staff: plan.range.staff, voice: plan.voice, measure: params.measure,
                     startTick: plan.tick, durationTicks: plan.duration, element: written,
                     message: isRest ? "Rest written to explicit voice" : "Note written to explicit voice"};
+        });
+    }
+
+    // The first chord or rest of a voice at or after fromTick, across barlines, or null.
+    function nextVoiceElement(range, voice, fromTick) {
+        var track = range.staff * 4 + voice - 1;
+        for (var i = 0; i < range.measures.length; i++) {
+            var measure = range.measures[i];
+            if (measure.endTick <= fromTick) continue;
+            for (var segment = measure.nativeMeasure.firstSegment; segment && segment.tick < measure.endTick; segment = segment.next) {
+                if (segment.tick < fromTick) continue;
+                var element = segment.elementAt(track);
+                if (element && processElement(element)) {
+                    return {element: element, tick: segment.tick, measure: measure.measure, measureStart: measure.startTick};
+                }
+            }
+        }
+        return null;
+    }
+
+    function withoutTies(key, value) {
+        return key === "isTie" || key === "tieForward" || key === "tieBack" ? undefined : value;
+    }
+
+    // One voice without its tie flags: a tie must not change any pitch, onset or duration.
+    function voiceMusicWithoutTies(range, voice) {
+        var music = [];
+        for (var i = 0; i < range.measures.length; i++) music.push(voiceElements(range.measures[i], range.staff, voice));
+        return JSON.stringify(music, withoutTies);
+    }
+
+    function voiceTiePlan(params) {
+        params = params || {};
+        var range = voiceMeasureRange({staff: params.staff, firstMeasure: params.measure, lastMeasure: params.measure});
+        voiceInteger(params.measure, 1, curScore.nmeasures, "measure");
+        var voice = voiceInteger(params.voice, 1, 4, "voice");
+        var start = range.measures[0];
+        var tick = start.startTick + voiceInteger(params.offsetTicks === undefined ? 0 : params.offsetTicks, 0,
+                                                  start.endTick - start.startTick - 1, "offsetTicks");
+        var requested = null;
+        if (params.pitches !== undefined && params.pitches !== null) {
+            if (!Array.isArray(params.pitches) || !params.pitches.length) throw new Error("pitches must be a nonempty array; omit it to tie every common pitch");
+            requested = params.pitches;
+            for (var p = 0; p < requested.length; p++) voiceInteger(requested[p], 0, 127, "pitches");
+        }
+        // The chord can end at the barline, and the tie command could write into the bar after the second chord.
+        range = voiceMeasureRange({staff: params.staff, firstMeasure: params.measure,
+                                   lastMeasure: Math.min(params.measure + 2, curScore.nmeasures)});
+        var first = nextVoiceElement(range, voice, tick);
+        if (!first || first.tick !== tick || first.element.name !== "Chord") {
+            throw new Error("No note or chord of voice " + voice + " starts at this position");
+        }
+        var end = tick + first.element.actualDuration.ticks;
+        var second = nextVoiceElement(range, voice, tick + 1);
+        // One tick of tolerance: tuplet durations can round.
+        if (!second || second.tick > end + 1) throw new Error("No note or chord of voice " + voice + " directly follows this one");
+        if (second.element.name !== "Chord") throw new Error("The next element of voice " + voice + " is a rest: a tie needs a note of the same pitch");
+
+        // A note already tied to something else (or from another voice) cannot get this tie too.
+        var candidates = requested || chordPitches(first.element);
+        for (var c = 0; c < candidates.length; c++) {
+            var from = noteWithPitch(first.element, candidates[c]);
+            var to = noteWithPitch(second.element, candidates[c]);
+            if (from && to && !!from.tieForward !== !!to.tieBack) {
+                throw new Error("Pitch " + candidates[c] + " is already tied to a different note");
+            }
+        }
+        return {range: range, voice: voice, first: first, second: second, requested: requested};
+    }
+
+    // Remove the ties that start at the chord at an explicit staff/voice/measure/offset. The notes stay.
+    function removeVoiceTie(params) {
+        var range, voice, tick, candidates, tied = [], notTied = [];
+        try {
+            params = params || {};
+            voiceInteger(params.measure, 1, curScore ? curScore.nmeasures : 1, "measure");
+            range = voiceMeasureRange({staff: params.staff, firstMeasure: params.measure, lastMeasure: Math.min(params.measure + 1, curScore.nmeasures)});
+            voice = voiceInteger(params.voice, 1, 4, "voice");
+            var measure = range.measures[0];
+            tick = measure.startTick + voiceInteger(params.offsetTicks === undefined ? 0 : params.offsetTicks, 0, measure.endTick - measure.startTick - 1, "offsetTicks");
+            var chord = explicitVoiceCursor(range.staff, voice, tick).element;
+            if (!chord || chord.name !== "Chord") throw new Error("No note or chord of voice " + voice + " starts at this position");
+            candidates = params.pitches || chordPitches(chord);
+            if (!Array.isArray(candidates) || !candidates.length) throw new Error("pitches must be a nonempty array; omit it to remove every tie of the chord");
+            candidates.forEach(function(pitch) {
+                voiceInteger(pitch, 0, 127, "pitches");
+                var note = noteWithPitch(chord, pitch);
+                var list = note && note.tieForward ? tied : notTied;
+                if (list.indexOf(pitch) < 0) list.push(pitch);
+            });
+            if (!tied.length) throw new Error("No tie starts at the given pitches of this chord");
+        } catch (e) { return {error: e.toString()}; }
+        var untouched = voiceSnapshot(range, [voice]);
+        var music = voiceMusicWithoutTies(range, voice);
+        return executeWithUndo(function() {
+            tied.forEach(function(pitch) {
+                removeElement(noteWithPitch(explicitVoiceCursor(range.staff, voice, tick).element, pitch).tieForward);
+                if (noteWithPitch(explicitVoiceCursor(range.staff, voice, tick).element, pitch).tieForward) throw new Error("MuseScore did not remove the tie of pitch " + pitch);
+            });
+            if (voiceMusicWithoutTies(range, voice) !== music || voiceSnapshot(range, [voice]) !== untouched) throw new Error("MuseScore changed other music; edit rolled back");
+            return {success: true, staff: range.staff, voice: voice, measure: params.measure, startTick: tick,
+                    untiedPitches: tied, notTied: notTied, message: "Removed the tie of pitch " + tied.join(", ")};
+        });
+    }
+
+    // Tie the chord at an explicit staff/voice/measure/offset to the same pitches in the next chord of that voice.
+    function addVoiceTie(params) {
+        var plan;
+        try { plan = voiceTiePlan(params); }
+        catch (e) { return {error: e.toString()}; }
+        var staff = plan.range.staff, voice = plan.voice;
+        var untouched = voiceSnapshot(plan.range, [voice]);
+        var music = voiceMusicWithoutTies(plan.range, voice);
+        return executeWithUndo(function() {
+            var result = tieMatchingNotes(plan.first.element, plan.second.element, plan.first.tick, staff, plan.requested, voice);
+            if (result.error) return {error: result.error.replace("at the cursor", "at this position")};
+            if (result.tied.length) {
+                var target = explicitVoiceCursor(staff, voice, plan.second.tick).element;
+                for (var i = 0; i < result.tied.length; i++) {
+                    var note = target ? noteWithPitch(target, result.tied[i]) : null;
+                    if (!note || !note.tieBack) throw new Error("MuseScore did not tie pitch " + result.tied[i] + " to the next chord of this voice; edit rolled back");
+                }
+                if (voiceMusicWithoutTies(plan.range, voice) !== music) throw new Error("MuseScore changed notes or durations; edit rolled back");
+                if (voiceSnapshot(plan.range, [voice]) !== untouched) throw new Error("MuseScore changed another voice or staff; edit rolled back");
+                selectionState = {startStaff: staff, endStaff: staff + 1, startTick: plan.first.tick, elements: []};
+            }
+            return {success: true, staff: staff, voice: voice, measure: params.measure, startTick: plan.first.tick,
+                    nextMeasure: plan.second.measure, nextOffsetTicks: plan.second.tick - plan.second.measureStart,
+                    nextTick: plan.second.tick, tiedPitches: result.tied, alreadyTied: result.alreadyTied,
+                    skippedPitches: result.skipped, message: tieMessage(result)};
         });
     }
 
@@ -6372,10 +6804,19 @@ MuseScore {
 
     // END PRESENT NOTATION REVISION
 
+    // Opt-in: see autoConnect in MuseScoreBridgeState.js.
+    function startBridgeIfConfigured() {
+        if (BridgeState.autoConnect !== true || !curScore) return;
+        // Running the plugin again (the menu) must keep a working connection.
+        if (BridgeState.activeBridge && BridgeState.activeBridge.bridgeRunning) return;
+        startBridge("autoConnect setting");
+    }
+
     function openDockAfterPageInit() {
         if (curScore && !addPluginToDock()) {
             console.warn("MuseScore MCP could not open the MCP tab in the left sidebar");
         }
+        startBridgeIfConfigured();
     }
 
     onRun: {
