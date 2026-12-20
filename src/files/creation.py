@@ -585,7 +585,7 @@ class ScoreLauncher:
             return {
                 **base,
                 "message": "MuseScore was launched, but a unique new bridge connection was not confirmed in time. "
-                "In the score's MuseScore MCP panel, click 启动桥接 if the bridge is stopped. "
+                "In the score's MuseScore MCP panel, click Start bridge (启动桥接) if the bridge is stopped. "
                 "Call list_musescore_instances before editing; do not repeat the launch automatically.",
             }
         finally:

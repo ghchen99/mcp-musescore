@@ -36,4 +36,4 @@ The [legacy loader](https://github.com/musescore/MuseScore/blob/v4.7.8/src/frame
 
 ## Verification
 
-Test both starting MuseScore with a file and opening a recent file from Home. A saved layout can log `Couldn't find dock widget "MuseScoreMcpDockPanel"` before the hook creates it. Check that the **MCP** tab appears in the left sidebar in Score and initially shows **桥接已停止**. Click **启动桥接**, select the test instance, close the dock, and confirm a ping still succeeds. Reopen through Plugins and verify **停止** removes the instance from the broker.
+Test both starting MuseScore with a file and opening a recent file from Home. A saved layout can log `Couldn't find dock widget "MuseScoreMcpDockPanel"` before the hook creates it. Check that the **MCP** tab appears in the left sidebar in Score and initially shows **Bridge stopped** (桥接已停止). Click **Start bridge** (启动桥接), select the test instance, close the dock, and confirm a ping still succeeds. Reopen through Plugins and verify **Stop** (停止) removes the instance from the broker.

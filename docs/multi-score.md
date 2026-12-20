@@ -6,7 +6,7 @@ Run the commands from the repository root. This branch builds on [upstream v0.3.
 
 Each MuseScore process connects outward to one local broker instead of competing to listen on port 8765. Scores have distinct instance and document IDs. The MCP server includes tools to list and select open scores, six file operations and six polyphonic voice operations. Selection belongs to the MCP server session and does not depend on the foreground window.
 
-Opening a score adds the **MCP** tab alongside **Properties**, **Layout** and **Palettes** in the left sidebar. Click **启动桥接** in each window you want to connect. The bridge runs independently of the panel, so you can close the panel without leaving a floating dialog on your desktop.
+Opening a score adds the **MCP** tab alongside **Properties**, **Layout** and **Palettes** in the left sidebar. Click **Start bridge** (启动桥接) in each window you want to connect. The panel is in Chinese when that is the first interface language, and in English otherwise; this documentation gives both labels. The bridge runs independently of the panel, so you can close the panel without leaving a floating dialog on your desktop.
 
 ## Install
 
@@ -30,11 +30,11 @@ Configure the MCP host with an absolute Python and server path. UTF-8 is require
 codex mcp add musescore --env PYTHONUTF8=1 --env PYTHONIOENCODING=utf-8 --env 'MUSESCORE_EXECUTABLE=C:/Program Files/MuseScore 4/bin/MuseScore4.exe' -- C:/path/mcp-musescore/.venv/Scripts/python.exe -X utf8 C:/path/mcp-musescore/server.py
 ```
 
-After installation, save your work and restart MuseScore. Check **Home → Plugins → Enabled** for **MuseScore MCP (multi-score)** and **MCP panel on score open**. The **MCP** tab appears in the **Score** view. To reopen it after closing, choose **Plugins → MuseScore MCP (multi-score)**. Click **重连** to reconnect or **停止** to disconnect this window. Restart the MCP host if its tool catalog has changed.
+After installation, save your work and restart MuseScore. Check **Home → Plugins → Enabled** for **MuseScore MCP (multi-score)** and **MCP panel on score open**. The **MCP** tab appears in the **Score** view. To reopen it after closing, choose **Plugins → MuseScore MCP (multi-score)**. Click **Reconnect** (重连) to reconnect or **Stop** (停止) to disconnect this window. Restart the MCP host if its tool catalog has changed.
 
 ## Use
 
-1. Open a score and click `启动桥接`. Then call `list_musescore_instances` for names, titles, measure/staff counts, and IDs. The first call starts the broker if necessary. If the list is empty, check the panel status and list again after the next connection attempt.
+1. Open a score and click **Start bridge** (启动桥接). Then call `list_musescore_instances` for names, titles, measure/staff counts, and IDs. The first call starts the broker if necessary. If the list is empty, check the panel status and list again after the next connection attempt.
 2. Call `select_musescore_instance(instance_id=...)` for the score to edit.
 3. Use the note, rest, lyric, measure, navigation, tempo, instrument, and render tools against that selected target.
 4. `get_score(instance_id=...)` reads another score without changing the selected editing target.
@@ -80,7 +80,7 @@ After a plugin update, save your work and restart MuseScore to refresh cached QM
 | `save_score_copy` | Copy a complete, saved, clean `.mscz` to another `.mscz` path. Unsaved changes require an explicit `save_score` first. |
 | `export_score` | Export a selected or explicit instance to a supported audio, image, PDF, MusicXML or MIDI file. |
 
-When `open_score` or `create_score` launches a window, click `启动桥接` in that window. If the result has `ready: false` and the file is open, start the bridge, call `list_musescore_instances`, then select the intended instance. Avoid launching or creating the file a second time.
+When `open_score` or `create_score` launches a window, click **Start bridge** (启动桥接) in that window. If the result has `ready: false` and the file is open, start the bridge, call `list_musescore_instances`, then select the intended instance. Avoid launching or creating the file a second time.
 
 Creation supports piano (two staves), violin, viola, cello, and flute, including combinations. Existing output folders are required. New-score creation never overwrites a file. Copy/export refuse existing files unless `overwrite=true`. Exports use the [upstream destination policy](tools.md). Set `MUSESCORE_EXPORT_DIRS` to the allowed output folders, separated by semicolons on Windows. MSCZ copies and PDF, MID, MXL and MusicXML exports are published atomically from staging on the same filesystem; a filesystem without hard-link support reports an error instead of falling back to an unsafe overwrite. Starting/opening a score does not change the selected editing target.
 
@@ -147,7 +147,7 @@ Upstream v0.3.0 and this fork both invoke `action://notation/undo` without wrapp
 
 ## Troubleshooting and limits
 
-- **No instances:** open the dock plugin, click `启动桥接`, then call the list tool. Existing MuseScore processes can cache old plugin code, so restart MuseScore after updating the QML file.
+- **No instances:** open the dock plugin, click **Start bridge** (启动桥接), then call the list tool. Existing MuseScore processes can cache old plugin code, so restart MuseScore after updating the QML file.
 - **Old tool list:** restart Codex or the MCP host. Existing chats may still expose a previous tool catalog, including the 35-tool version without polyphonic voice tools.
 - **Port conflict:** inspect `.runtime/broker.log`; this fork uses 8766. An incompatible service is reported rather than reused.
 - **Python updates:** restart only the identified `src/bridge/broker.py` process to load changed source. Plugins reconnect automatically.

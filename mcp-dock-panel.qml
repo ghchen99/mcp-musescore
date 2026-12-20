@@ -19,6 +19,11 @@ Dock.DockPanelView {
     dropDestinations: page.verticalPanelDropDestinations
     navigationSection: page.navigationPanelSec(location)
 
+    // The controller chooses the language; without one, show English.
+    function localized(chinese, english) {
+        return controller ? controller.panelText(chinese, english) : english;
+    }
+
     Item {
         anchors.fill: parent
 
@@ -31,26 +36,26 @@ Dock.DockPanelView {
                 width: parent.width
                 horizontalAlignment: Text.AlignLeft
                 wrapMode: Text.WordWrap
-                text: dockPanel.controller ? dockPanel.controller.connectionStatusText() : "桥接不可用"
+                text: dockPanel.controller ? dockPanel.controller.connectionStatusText() : "Bridge unavailable"
             }
 
             Row {
                 spacing: 8
                 FlatButton {
                     width: 100
-                    text: "启动桥接"
+                    text: dockPanel.localized("启动桥接", "Start bridge")
                     enabled: !!dockPanel.controller && !dockPanel.controller.bridgeRunning
                     onClicked: dockPanel.controller.startBridge("dock start button")
                 }
                 FlatButton {
-                    width: 72
-                    text: "重连"
+                    width: 88
+                    text: dockPanel.localized("重连", "Reconnect")
                     enabled: !!dockPanel.controller && dockPanel.controller.bridgeRunning
                     onClicked: dockPanel.controller.restartBridge()
                 }
                 FlatButton {
-                    width: 72
-                    text: "停止"
+                    width: 60
+                    text: dockPanel.localized("停止", "Stop")
                     enabled: !!dockPanel.controller && dockPanel.controller.bridgeRunning
                     onClicked: dockPanel.controller.shutdown()
                 }
@@ -61,7 +66,8 @@ Dock.DockPanelView {
                 horizontalAlignment: Text.AlignLeft
                 opacity: 0.75
                 text: "127.0.0.1:8766" + (dockPanel.controller && dockPanel.controller.connectionAttempts
-                      ? "    ·    连接尝试 " + dockPanel.controller.connectionAttempts + " 次" : "")
+                      ? "    ·    " + dockPanel.localized("连接尝试 " + dockPanel.controller.connectionAttempts + " 次",
+                                                          "Attempts: " + dockPanel.controller.connectionAttempts) : "")
             }
 
             StyledTextLabel {
@@ -69,8 +75,10 @@ Dock.DockPanelView {
                 horizontalAlignment: Text.AlignLeft
                 wrapMode: Text.WordWrap
                 text: dockPanel.controller && dockPanel.controller.bridgeRunning
-                      ? "关闭面板后桥接仍会运行。要断开连接，请点击“停止”。"
-                      : "点击“启动桥接”即可连接当前窗口。"
+                      ? dockPanel.localized("关闭面板后桥接仍会运行。要断开连接，请点击“停止”。",
+                                            "The bridge keeps running when you close this panel. To disconnect, click Stop.")
+                      : dockPanel.localized("点击“启动桥接”即可连接当前窗口。",
+                                            "Click Start bridge to connect this window.")
             }
         }
     }

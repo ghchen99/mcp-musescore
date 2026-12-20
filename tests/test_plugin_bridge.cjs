@@ -28,6 +28,7 @@ const closed = [];
 const requests = [];
 const callbacks = [];
 let opens = 0;
+let uiLocale = {name: 'en_US', uiLanguages: ['zh-Hans-CN', 'en-US']};
 function timer() { return {running: false, start() {this.running = true;}, stop() {this.running = false;}}; }
 function Request() { requests.push(this); this.readyState = 0; }
 Request.DONE = 4;
@@ -36,6 +37,7 @@ Request.prototype.send = function() {};
 Request.prototype.abort = function() { this.aborted = true; this.readyState = 4; this.onreadystatechange(); };
 const context = vm.createContext({
     console, Date, Math, JSON, XMLHttpRequest: Request, BridgeState: state,
+    Qt: {locale: () => uiLocale},
     bridgeRunning: true, registrationConfirmed: false, connectionAttempts: 0, socketId: -1, socketConnecting: false, connectionGeneration: 0,
     connectingSince: 0, lastReplyAt: 0, healthRequest: null, observedScoreId: '',
     curScore: score(1, 'present'), selectionState: {}, bridgeTimer: timer(), healthTimeout: timer(),
@@ -60,6 +62,26 @@ assert.equal(sent[0].score.path, null);
 assert.match(context.connectionStatusText(), /注册/);
 context.messageCallback(JSON.stringify({type: 'registered', instanceId: state.instanceId}));
 assert.match(context.connectionStatusText(), /已连接/);
+
+// The panel follows the first interface language, not the region format
+for (const [locale, chinese] of [
+    [{name: 'en_US', uiLanguages: ['zh-Hans-CN', 'en-US']}, true],
+    [{name: 'zh_CN', uiLanguages: ['en-CN', 'zh-Hans-CN']}, false],
+    [{name: 'zh_TW', uiLanguages: ['zh']}, true],
+    [{name: 'zh_CN', uiLanguages: []}, true],
+    [{name: 'zh_CN'}, true],
+    [{name: 'nl_BE', uiLanguages: ['nl-BE']}, false],
+    [{name: 'C', uiLanguages: []}, false],
+]) {
+    uiLocale = locale;
+    assert.equal(context.panelText('中文', 'English'), chinese ? '中文' : 'English', JSON.stringify(locale));
+}
+uiLocale = {name: 'en_US', uiLanguages: ['en-US']};
+assert.equal(context.connectionStatusText(), 'Connected to this score');
+for (const [line, text] of dockQml.matchAll(/^.*"([^"]*[\u4e00-\u9fff][^"]*)".*$/gm)) {
+    assert.match(line, /dockPanel\.localized\(/, `panel text without a translation: ${text}`);
+}
+
 const id = sent[0].score.scoreId;
 context.processBrokerMessage(JSON.stringify({type: 'command', id: 'stale', command: {action: 'ping', expectedScoreId: 'old'}}));
 assert.equal(executions, 0, 'stale target must not execute');
@@ -101,6 +123,7 @@ Object.assign(context, {
     ui: {rootItem: {children: [{objectName: 'WindowContent', pages: [page]}]}},
     Component: {Ready: 1},
     Qt: {
+        locale: () => uiLocale,
         callLater: callback => later.push(callback),
         createComponent(file) {
             assert.equal(file, 'mcp-dock-panel.qml');
